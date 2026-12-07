@@ -3,8 +3,8 @@
 Interactive WebGL 3D & 7T Ex Vivo MRI subcortical **Deep Brain Stimulation (DBS) Localization & Connectomics** web application and **marimo** notebook built on the **100 μm FOCUS Human Subcortex Atlas**.
 
 ## Live Web App
-Once GitHub Pages is enabled on this repository (**Settings → Pages → Source: GitHub Actions**), the app is live at:
-`https://<your-github-username>.github.io/FixelFocus/`
+Open the interactive web app directly in your browser:
+**https://sadeqi60.github.io/FixelFocus/**
 
 ## Features
 - **164 Subcortical FOCUS Structures** + **Translucent Whole-Brain Shell** (0–1 opacity) in ICBM 2009b NLIN Asym (MNI) space.
