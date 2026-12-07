@@ -1,0 +1,1876 @@
+import * as THREE from "https://esm.sh/three@0.170.0";
+import { OrbitControls } from "https://esm.sh/three@0.170.0/examples/jsm/controls/OrbitControls.js";
+
+const LEAD_MODELS = {
+  "Boston Vercise Cartesia (1-3-3-1)": { radius: 0.65, contactLen: 1.5, spacing: 2.0, tipOffset: 0.75, levels: ["ring", "seg", "seg", "ring"] },
+  "Abbott Infinity 6172 (1-3-3-1)": { radius: 0.645, contactLen: 1.5, spacing: 2.0, tipOffset: 0.75, levels: ["ring", "seg", "seg", "ring"] },
+  "Medtronic SenSight B33005 (1-3-3-1)": { radius: 0.68, contactLen: 1.5, spacing: 2.0, tipOffset: 0.75, levels: ["ring", "seg", "seg", "ring"] },
+  "Medtronic 3389 (Ring 1-1-1-1)": { radius: 0.635, contactLen: 1.5, spacing: 2.0, tipOffset: 0.75, levels: ["ring", "ring", "ring", "ring"] },
+  "Medtronic 3387 (Ring 1-1-1-1)": { radius: 0.635, contactLen: 1.5, spacing: 3.0, tipOffset: 0.75, levels: ["ring", "ring", "ring", "ring"] },
+};
+
+const SEG_ANGLES = [
+  { suffix: "a", angleDeg: 0 },
+  { suffix: "b", angleDeg: 120 },
+  { suffix: "c", angleDeg: 240 },
+];
+
+const CLINICAL_PRESETS = {
+  "PD — STN (Bilateral)": {
+    structures: ["STN", "GPi", "GPe", "RN", "SN", "ZI", "h1", "h2", "h"],
+    leads: [
+      { id: "left", label: "Left Lead", enabled: true, model: "Boston Vercise Cartesia (1-3-3-1)", tip: [-12.2, -13.6, -8.2], ringDeg: 62, arcDeg: 16, rotDeg: 0, activeContacts: ["C1a", "C1b"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#FA4616" },
+      { id: "right", label: "Right Lead", enabled: true, model: "Boston Vercise Cartesia (1-3-3-1)", tip: [12.4, -13.4, -8.1], ringDeg: 62, arcDeg: -16, rotDeg: 0, activeContacts: ["C1a", "C1b"], amplitudeMa: 2.5, vtaRadiusMm: 2.6, color: "#38bdf8" },
+    ],
+    cam: [0, -52, 12],
+    target: [0, -13, -6],
+  },
+  "PD — GPi (Bilateral)": {
+    structures: ["GPi", "GPe", "STN", "lml", "mml", "icml", "al", "ac"],
+    leads: [
+      { id: "left", label: "Left Lead", enabled: true, model: "Medtronic SenSight B33005 (1-3-3-1)", tip: [-20.4, -6.5, -5.8], ringDeg: 65, arcDeg: 12, rotDeg: 30, activeContacts: ["C1a", "C2a"], amplitudeMa: 3.0, vtaRadiusMm: 2.9, color: "#FA4616" },
+      { id: "right", label: "Right Lead", enabled: true, model: "Medtronic SenSight B33005 (1-3-3-1)", tip: [20.6, -6.4, -5.8], ringDeg: 65, arcDeg: -12, rotDeg: -30, activeContacts: ["C1a", "C2a"], amplitudeMa: 3.0, vtaRadiusMm: 2.9, color: "#38bdf8" },
+    ],
+    cam: [0, -58, 14],
+    target: [0, -7, -4],
+  },
+  "Essential Tremor — Vim / PSA": {
+    structures: ["VLP", "VLa", "VPL", "ZI", "STN", "RN", "h1", "h2", "DN"],
+    leads: [
+      { id: "left", label: "Left Lead", enabled: true, model: "Abbott Infinity 6172 (1-3-3-1)", tip: [-13.2, -17.4, -2.5], ringDeg: 58, arcDeg: 18, rotDeg: 0, activeContacts: ["C1a", "C1b", "C1c"], amplitudeMa: 2.4, vtaRadiusMm: 2.5, color: "#FA4616" },
+      { id: "right", label: "Right Lead", enabled: true, model: "Abbott Infinity 6172 (1-3-3-1)", tip: [13.5, -17.2, -2.4], ringDeg: 58, arcDeg: -18, rotDeg: 0, activeContacts: ["C1a", "C1b", "C1c"], amplitudeMa: 2.4, vtaRadiusMm: 2.5, color: "#38bdf8" },
+    ],
+    cam: [-44, -36, 16],
+    target: [0, -17, -2],
+  },
+  "Dystonia — Forel's Field H1": {
+    structures: ["h1", "h2", "h", "ZI", "STN", "RN", "GPi", "VLa", "VM", "mmt"],
+    leads: [
+      { id: "left", label: "Left Lead", enabled: true, model: "Medtronic 3389 (Ring 1-1-1-1)", tip: [-10.2, -12.8, -4.4], ringDeg: 60, arcDeg: 14, rotDeg: 0, activeContacts: ["C0", "C1"], amplitudeMa: 2.0, vtaRadiusMm: 2.2, color: "#FA4616" },
+      { id: "right", label: "Right Lead", enabled: false, model: "Medtronic 3389 (Ring 1-1-1-1)", tip: [10.4, -12.8, -4.4], ringDeg: 60, arcDeg: -14, rotDeg: 0, activeContacts: ["C0"], amplitudeMa: 2.0, vtaRadiusMm: 2.2, color: "#38bdf8" },
+    ],
+    cam: [-28, -32, 8],
+    target: [-9, -13, -4],
+  },
+  "OCD — BNST / Ventral Striatum": {
+    structures: ["Nac", "VP", "Si", "ac", "GPi", "GPe", "mdmc"],
+    leads: [
+      { id: "left", label: "Left Lead", enabled: true, model: "Medtronic 3387 (Ring 1-1-1-1)", tip: [-8.0, 5.5, -4.5], ringDeg: 68, arcDeg: 14, rotDeg: 0, activeContacts: ["C1", "C2"], amplitudeMa: 3.5, vtaRadiusMm: 3.2, color: "#FA4616" },
+      { id: "right", label: "Right Lead", enabled: true, model: "Medtronic 3387 (Ring 1-1-1-1)", tip: [8.2, 5.5, -4.5], ringDeg: 68, arcDeg: -14, rotDeg: 0, activeContacts: ["C1", "C2"], amplitudeMa: 3.5, vtaRadiusMm: 3.2, color: "#38bdf8" },
+    ],
+    cam: [0, 52, 14],
+    target: [0, 3, -3],
+  },
+  "Epilepsy — CM / Pf Thalamus": {
+    structures: ["CM", "Pf", "Spf", "VLP", "RN", "fr", "h1"],
+    leads: [
+      { id: "left", label: "Left Lead", enabled: true, model: "Medtronic 3389 (Ring 1-1-1-1)", tip: [-9.2, -18.8, 0.2], ringDeg: 58, arcDeg: 15, rotDeg: 0, activeContacts: ["C1"], amplitudeMa: 2.8, vtaRadiusMm: 2.8, color: "#FA4616" },
+      { id: "right", label: "Right Lead", enabled: true, model: "Medtronic 3389 (Ring 1-1-1-1)", tip: [9.4, -18.8, 0.2], ringDeg: 58, arcDeg: -15, rotDeg: 0, activeContacts: ["C1"], amplitudeMa: 2.8, vtaRadiusMm: 2.8, color: "#38bdf8" },
+    ],
+    cam: [0, -52, 18],
+    target: [0, -18, 0],
+  },
+};
+
+function toUint8View(val) {
+  if (!val) return new Uint8Array(0);
+  if (val instanceof DataView) return new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+  if (val instanceof ArrayBuffer) return new Uint8Array(val);
+  if (ArrayBuffer.isView(val)) return new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+  return new Uint8Array(0);
+}
+
+function leadBasis(ringDeg, arcDeg, rotDeg = 0) {
+  // Shaft unit vector (local Y), plus orthonormal radial basis (local X, local Z) rotated by rotDeg
+  const r = (ringDeg * Math.PI) / 180;
+  const a = (arcDeg * Math.PI) / 180;
+  const dir = new THREE.Vector3(Math.sin(a), Math.cos(r) * Math.cos(a), Math.sin(r) * Math.cos(a)).normalize();
+  const up = new THREE.Vector3(0, 1, 0);
+  const quat = new THREE.Quaternion().setFromUnitVectors(up, dir);
+  const rotQ = new THREE.Quaternion().setFromAxisAngle(dir, (rotDeg * Math.PI) / 180);
+  quat.premultiply(rotQ);
+  return { dir, quat };
+}
+
+function getLeadContacts(lead) {
+  const spec = LEAD_MODELS[lead.model] || LEAD_MODELS["Boston Vercise Cartesia (1-3-3-1)"];
+  const { dir, quat } = leadBasis(lead.ringDeg, lead.arcDeg, lead.rotDeg || 0);
+  const tipV = new THREE.Vector3(...lead.tip);
+  const list = [];
+
+  spec.levels.forEach((kind, lvl) => {
+    const dist = spec.tipOffset + lvl * spec.spacing;
+    const center = tipV.clone().addScaledVector(dir, dist);
+    if (kind === "ring") {
+      list.push({
+        id: `C${lvl}`,
+        level: lvl,
+        isSegment: false,
+        center: [center.x, center.y, center.z],
+        steerDir: [0, 0, 0],
+        angleStart: 0,
+        angleLen: Math.PI * 2,
+      });
+    } else {
+      SEG_ANGLES.forEach((seg) => {
+        const thetaMid = (seg.angleDeg * Math.PI) / 180;
+        const localRadial = new THREE.Vector3(Math.sin(thetaMid), 0, Math.cos(thetaMid)).applyQuaternion(quat).normalize();
+        const arcSpan = (106 * Math.PI) / 180; // 106 deg conductive arc + 14 deg insulating gap
+        list.push({
+          id: `C${lvl}${seg.suffix}`,
+          level: lvl,
+          isSegment: true,
+          center: [center.x, center.y, center.z],
+          steerDir: [localRadial.x, localRadial.y, localRadial.z],
+          angleStart: thetaMid - arcSpan / 2,
+          angleLen: arcSpan,
+        });
+      });
+    }
+  });
+  return { list, dir, quat, spec };
+}
+
+function normalizeActiveContacts(lead) {
+  const { list } = getLeadContacts(lead);
+  const validIds = new Set(list.map((c) => c.id));
+  let act = Array.isArray(lead.activeContacts) ? lead.activeContacts.filter((id) => validIds.has(id)) : [];
+  if (act.length === 0) {
+    // Default to level 1
+    act = list.filter((c) => c.level === 1).slice(0, 2).map((c) => c.id);
+    if (act.length === 0 && list.length > 0) act = [list[0].id];
+  }
+  lead.activeContacts = act;
+  return act;
+}
+
+function getActiveVTALobes(leads) {
+  const lobes = [];
+  for (const lead of leads) {
+    if (!lead.enabled) continue;
+    const activeSet = new Set(normalizeActiveContacts(lead));
+    const { list } = getLeadContacts(lead);
+    const activeItems = list.filter((c) => activeSet.has(c.id));
+    // Split/scale radius gracefully when multiple contacts are active
+    const nAct = activeItems.length || 1;
+    const scaleFactor = nAct === 1 ? 1.0 : Math.max(0.72, 1 / Math.pow(nAct, 0.22));
+    for (const c of activeItems) {
+      const r = lead.vtaRadiusMm * (c.isSegment ? 0.82 : 1.0) * scaleFactor;
+      const steer = c.isSegment ? r * 0.42 : 0;
+      lobes.push({
+        leadId: lead.id,
+        contactId: c.id,
+        color: lead.color,
+        center: [
+          c.center[0] + c.steerDir[0] * steer,
+          c.center[1] + c.steerDir[1] * steer,
+          c.center[2] + c.steerDir[2] * steer,
+        ],
+        r,
+        r2: r * r,
+      });
+    }
+  }
+  return lobes;
+}
+
+function ampToVtaRadius(ma) {
+  return Math.round(Math.max(0.8, Math.min(6.0, 1.65 * Math.sqrt(Math.max(0.2, ma)))) * 10) / 10;
+}
+
+function makeGlowSpriteTexture() {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext("2d");
+  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  g.addColorStop(0, "rgba(255,255,255,1)");
+  g.addColorStop(0.3, "rgba(255,180,120,0.85)");
+  g.addColorStop(0.65, "rgba(250,70,22,0.35)");
+  g.addColorStop(1, "rgba(0,33,165,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function render({ model, el }) {
+  const tStart = performance.now();
+
+  const meshesMeta = model.get("meshes_meta")?.structures || [];
+  const tractsMeta = model.get("tracts_meta")?.tracts || [];
+  const mriMeta = model.get("mri_meta") || {};
+  const brainMeta = model.get("brain_meta") || {};
+  const meshesU8 = toUint8View(model.get("meshes_bin"));
+  const tractsU8 = toUint8View(model.get("tracts_bin"));
+  const mriU8 = toUint8View(model.get("mri_bin"));
+  const brainU8 = toUint8View(model.get("brain_bin"));
+
+  let leads = JSON.parse(JSON.stringify(model.get("leads") || CLINICAL_PRESETS["PD — STN (Bilateral)"].leads));
+  leads.forEach(normalizeActiveContacts);
+
+  let activeLeadIdx = 0;
+  let activeTab = "localization";
+  let showSlices2D = false;
+  let showSlices3D = { axial: false, coronal: false, sagittal: false };
+  let signalFxOn = true;
+  let dragLeadMode = false;
+  let drawerPinned = false;
+  let hudPinned = false;
+  let brainOpacity = 0.14;
+  let slicePos = { x: -12.2, y: -13.6, z: -6.5 };
+  let mriContrast = { brightness: 1.0, contrast: 1.35 };
+  let atlasOpacity = 0.52;
+  let tractsMode = "activated";
+  let activeGroups = new Set([
+    "Hyperdirect (Cortico-STN)",
+    "Pallidothalamic & Forel",
+    "Cerebellothalamic (dDRTT)",
+    "Basal Ganglia & Indirect",
+    "Intralaminar (CM/Pf)",
+  ]);
+  let visibleStructCodes = new Set(CLINICAL_PRESETS["PD — STN (Bilateral)"].structures);
+  let visibleHemi = { lh: true, rh: true, midline: true };
+
+  // ---- DOM Shell ----
+  const root = document.createElement("div");
+  root.className = "fdbs-root";
+  root.dataset.theme = "dark";
+  root.innerHTML = `
+    <div class="fdbs-header">
+      <div class="fdbs-brand">
+        <div class="fdbs-icon-wrap" title="FOCUS of Fixel · Dynamic Neural Activation">
+          <svg class="fdbs-icon-svg" viewBox="0 0 34 34" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M10.5 25.5C6.8 24.5 4.8 21.1 5.3 17.2C5.6 14.5 7.2 12.6 8.2 10.6C9.5 8 12.6 6.2 16.5 6.2C20.9 6.2 24.4 8.2 26 11.4C28.4 13.1 29.3 16.4 28.4 19.6C27.5 22.8 24.8 25.2 21.6 25.6" stroke="#93c5fd" stroke-width="1.5" stroke-linecap="round" opacity="0.88"/>
+            <line x1="23.5" y1="5.5" x2="17" y2="18" stroke="#f8fafc" stroke-width="2.1" stroke-linecap="round"/>
+            <circle class="fdbs-pulse-ring-1" cx="17" cy="18" r="5.5" stroke="#FA4616" stroke-width="1.6"/>
+            <circle class="fdbs-pulse-ring-2" cx="17" cy="18" r="5.5" stroke="#60a5fa" stroke-width="1.3"/>
+            <circle class="fdbs-core-dot" cx="17" cy="18" r="2.8" fill="#FA4616"/>
+            <circle cx="17" cy="18" r="1.2" fill="#ffffff"/>
+          </svg>
+        </div>
+        <div>
+          <div class="fdbs-title">FOCUS of Fixel</div>
+          <div class="fdbs-subtitle">
+            <span class="fdbs-math">N<sub>struct</sub> = ${meshesMeta.length}</span> · <span class="fdbs-math">N<sub>tracts</sub> = ${tractsMeta.length}</span> · Friedrich et al., <i>Neuron</i> (2027)
+            <a class="fdbs-doi-link" href="https://doi.org/10.1016/j.neuron.2026.11.003" target="_blank" rel="noopener noreferrer">doi:10.1016/j.neuron.2026.11.003</a>
+          </div>
+        </div>
+      </div>
+      <div class="fdbs-toolbar">
+        <select class="fdbs-select" id="fdbs-preset"></select>
+        <button class="fdbs-btn" id="fdbs-toggle-2d" title="Toggle 2D Tri-Planar 7T Ex Vivo MRI">7T Slices</button>
+        <button class="fdbs-btn active" id="fdbs-toggle-fx" title="Toggle Dynamic Neural Signal Effects">Signal FX</button>
+        <button class="fdbs-btn" id="fdbs-export-pdf" title="Export Publication PDF with 3D & 7T MRI Images">Export PDF</button>
+        <button class="fdbs-btn" id="fdbs-export-json" title="Export JSON Localization Report">Export JSON</button>
+        <button class="fdbs-btn" id="fdbs-theme" title="Toggle University of Florida Dark / Light Theme">☀ / ☾</button>
+      </div>
+    </div>
+    <div class="fdbs-main">
+      <div class="fdbs-stage-col">
+        <div class="fdbs-viewport" id="fdbs-viewport">
+          <div class="fdbs-hud-dock" id="fdbs-hud-dock">
+            <button class="fdbs-pill-trigger" id="fdbs-hud-trigger" title="Hover or click to expand View & Lead Tools">
+              <span class="fdbs-pill-dot"></span> View &amp; Tools
+            </button>
+            <div class="fdbs-hud-panel" id="fdbs-hud-panel">
+              <button class="fdbs-hud-chip" data-cam="ant">Ant</button>
+              <button class="fdbs-hud-chip" data-cam="post">Post</button>
+              <button class="fdbs-hud-chip" data-cam="left">Left</button>
+              <button class="fdbs-hud-chip" data-cam="right">Right</button>
+              <button class="fdbs-hud-chip" data-cam="sup">Sup</button>
+              <button class="fdbs-hud-chip" data-cam="focus">Focus Lead</button>
+              <span class="fdbs-hud-sep"></span>
+              <button class="fdbs-hud-chip" id="fdbs-3d-ax">3D Ax</button>
+              <button class="fdbs-hud-chip" id="fdbs-3d-cor">3D Cor</button>
+              <button class="fdbs-hud-chip" id="fdbs-3d-sag">3D Sag</button>
+              <span class="fdbs-hud-sep"></span>
+              <button class="fdbs-hud-chip active" id="fdbs-brain-toggle" title="Toggle Translucent Whole-Brain Surface">Brain Shell</button>
+              <button class="fdbs-hud-chip" id="fdbs-drag-mode" title="Drag lead shaft in 3D space to reposition">Move Lead</button>
+            </div>
+          </div>
+
+          <div class="fdbs-hud-stats" id="fdbs-stats">Initializing WebGL...</div>
+          <div class="fdbs-tooltip" id="fdbs-tooltip"></div>
+
+          <div class="fdbs-drawer-wrap" id="fdbs-drawer-wrap">
+            <button class="fdbs-drawer-launcher" id="fdbs-drawer-launcher" title="Hover or click to open Controls">
+              <span class="fdbs-pill-dot"></span> Controls
+            </button>
+            <div class="fdbs-sidebar" id="fdbs-sidebar">
+              <div class="fdbs-drawer-head">
+                <span>FOCUS of Fixel · Inspector</span>
+                <button class="fdbs-btn" id="fdbs-pin-drawer" style="padding:3px 10px;font-size:12px;">Pin</button>
+              </div>
+              <div class="fdbs-tabs">
+                <button class="fdbs-tab active" data-tab="localization">Localization</button>
+                <button class="fdbs-tab" data-tab="connectomics">Connectomics</button>
+                <button class="fdbs-tab" data-tab="atlas">Atlas (${meshesMeta.length})</button>
+              </div>
+              <div class="fdbs-tab-body" id="fdbs-tab-body"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="fdbs-slices-strip hidden" id="fdbs-slices-strip">
+          <div class="fdbs-slice-card"><canvas id="fdbs-c-ax"></canvas><div class="fdbs-slice-label" id="fdbs-l-ax">AXIAL z</div></div>
+          <div class="fdbs-slice-card"><canvas id="fdbs-c-cor"></canvas><div class="fdbs-slice-label" id="fdbs-l-cor">CORONAL y</div></div>
+          <div class="fdbs-slice-card"><canvas id="fdbs-c-sag"></canvas><div class="fdbs-slice-label" id="fdbs-l-sag">SAGITTAL x</div></div>
+        </div>
+      </div>
+    </div>
+  `;
+  el.appendChild(root);
+
+  const viewport = root.querySelector("#fdbs-viewport");
+  const tooltip = root.querySelector("#fdbs-tooltip");
+  const statsEl = root.querySelector("#fdbs-stats");
+  const tabBody = root.querySelector("#fdbs-tab-body");
+  const presetSel = root.querySelector("#fdbs-preset");
+  const drawerWrap = root.querySelector("#fdbs-drawer-wrap");
+  const pinBtn = root.querySelector("#fdbs-pin-drawer");
+  const hudDock = root.querySelector("#fdbs-hud-dock");
+
+  Object.keys(CLINICAL_PRESETS).forEach((name) => {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    if (name === model.get("selected_preset")) opt.selected = true;
+    presetSel.appendChild(opt);
+  });
+
+  // ---- Three.js Scene (preserveDrawingBuffer: true for crisp PDF screenshots!) ----
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(40, 1, 0.5, 600);
+  camera.up.set(0, 0, 1);
+  camera.position.set(0, -52, 12);
+
+  const renderer = new THREE.WebGLRenderer({
+    antialias: true,
+    alpha: true,
+    preserveDrawingBuffer: true,
+    powerPreference: "high-performance",
+  });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  viewport.appendChild(renderer.domElement);
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.target.set(0, -13, -6);
+
+  scene.add(new THREE.HemisphereLight(0xeef5ff, 0x162a58, 1.15));
+  const keyLight = new THREE.DirectionalLight(0xffffff, 1.32);
+  keyLight.position.set(45, -65, 78);
+  scene.add(keyLight);
+  const rimLight = new THREE.DirectionalLight(0xfa4616, 0.55);
+  rimLight.position.set(-55, 50, -25);
+  scene.add(rimLight);
+  const fillLight = new THREE.DirectionalLight(0x60a5fa, 0.45);
+  fillLight.position.set(0, 65, 25);
+  scene.add(fillLight);
+
+  const brainGroup = new THREE.Group();
+  const atlasGroup = new THREE.Group();
+  const tractsGroup = new THREE.Group();
+  const leadsGroup = new THREE.Group();
+  const slices3DGroup = new THREE.Group();
+  const fxGroup = new THREE.Group();
+  scene.add(brainGroup, atlasGroup, tractsGroup, leadsGroup, slices3DGroup, fxGroup);
+
+  // ---- Build Translucent Whole-Brain Surface ----
+  let brainShellMesh = null;
+  let brainShellMat = null;
+  if (brainMeta && brainMeta.nVerts && brainU8.byteLength > 0) {
+    const bVerts = new Float32Array(brainU8.buffer, brainU8.byteOffset + brainMeta.vOff, brainMeta.nVerts * 3);
+    const bNorms = new Float32Array(brainU8.buffer, brainU8.byteOffset + brainMeta.nOff, brainMeta.nVerts * 3);
+    const bFaces = new Uint32Array(brainU8.buffer, brainU8.byteOffset + brainMeta.fOff, brainMeta.nFaces * 3);
+    const bGeo = new THREE.BufferGeometry();
+    bGeo.setAttribute("position", new THREE.BufferAttribute(bVerts, 3));
+    bGeo.setAttribute("normal", new THREE.BufferAttribute(bNorms, 3));
+    bGeo.setIndex(new THREE.BufferAttribute(bFaces, 1));
+    brainShellMat = new THREE.MeshPhongMaterial({
+      color: new THREE.Color("#b8d4ff"),
+      emissive: new THREE.Color("#0021A5"),
+      emissiveIntensity: 0.14,
+      specular: new THREE.Color("#ffffff"),
+      shininess: 85,
+      transparent: true,
+      opacity: brainOpacity,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    brainShellMesh = new THREE.Mesh(bGeo, brainShellMat);
+    brainShellMesh.renderOrder = 2;
+    brainShellMesh.visible = brainOpacity > 0.005;
+    brainGroup.add(brainShellMesh);
+  }
+
+  // ---- Build Atlas Meshes ----
+  const structEntries = [];
+  const meshList = [];
+  for (const s of meshesMeta) {
+    const verts = new Float32Array(meshesU8.buffer, meshesU8.byteOffset + s.vOff, s.nVerts * 3);
+    const norms = new Float32Array(meshesU8.buffer, meshesU8.byteOffset + s.nOff, s.nVerts * 3);
+    const faces = new Uint32Array(meshesU8.buffer, meshesU8.byteOffset + s.fOff, s.nFaces * 3);
+    const pts = new Float32Array(meshesU8.buffer, meshesU8.byteOffset + s.pOff, s.nPts * 3);
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(verts, 3));
+    geo.setAttribute("normal", new THREE.BufferAttribute(norms, 3));
+    geo.setIndex(new THREE.BufferAttribute(faces, 1));
+
+    const mat = new THREE.MeshPhongMaterial({
+      color: new THREE.Color(s.color),
+      transparent: true,
+      opacity: atlasOpacity,
+      shininess: 70,
+      specular: new THREE.Color(0x64748b),
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.userData = { kind: "atlas", struct: s };
+    mesh.visible = visibleStructCodes.has(s.code) && visibleHemi[s.hemi];
+    atlasGroup.add(mesh);
+    meshList.push(mesh);
+    structEntries.push({ meta: s, mesh, mat, pts });
+  }
+
+  // ---- Build Connectome Streamlines ----
+  const tractEntries = [];
+  for (const t of tractsMeta) {
+    const nLines = t.nLines;
+    const nPts = t.nPts;
+    const raw = new Float32Array(tractsU8.buffer, tractsU8.byteOffset + t.offset, nLines * nPts * 3);
+
+    const nSegs = nLines * (nPts - 1);
+    const segPos = new Float32Array(nSegs * 2 * 3);
+    const segCol = new Float32Array(nSegs * 2 * 3);
+    const baseColor = new THREE.Color(t.color);
+
+    let w = 0;
+    for (let l = 0; l < nLines; l++) {
+      const baseOff = l * nPts * 3;
+      for (let p = 0; p < nPts - 1; p++) {
+        const i0 = baseOff + p * 3;
+        const i1 = i0 + 3;
+        segPos[w] = raw[i0]; segPos[w + 1] = raw[i0 + 1]; segPos[w + 2] = raw[i0 + 2];
+        segCol[w] = baseColor.r; segCol[w + 1] = baseColor.g; segCol[w + 2] = baseColor.b;
+        w += 3;
+        segPos[w] = raw[i1]; segPos[w + 1] = raw[i1 + 1]; segPos[w + 2] = raw[i1 + 2];
+        segCol[w] = baseColor.r; segCol[w + 1] = baseColor.g; segCol[w + 2] = baseColor.b;
+        w += 3;
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(segPos, 3));
+    const colAttr = new THREE.BufferAttribute(segCol, 3);
+    geo.setAttribute("color", colAttr);
+
+    const mat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.8,
+      depthWrite: false,
+    });
+    const lines = new THREE.LineSegments(geo, mat);
+    lines.visible = false;
+    tractsGroup.add(lines);
+    tractEntries.push({
+      meta: t,
+      raw,
+      lines,
+      geo,
+      colAttr,
+      baseColor,
+      activatedLineIndices: [],
+      activatedCount: 0,
+      activatedPct: 0,
+    });
+  }
+
+  // ---- Dynamic Neural Signal FX (Traveling Action-Potential Pulses + E-Field Ripples) ----
+  const MAX_PULSES = 340;
+  const pulsePos = new Float32Array(MAX_PULSES * 3);
+  const pulseCol = new Float32Array(MAX_PULSES * 3);
+  const pulseGeo = new THREE.BufferGeometry();
+  pulseGeo.setAttribute("position", new THREE.BufferAttribute(pulsePos, 3));
+  pulseGeo.setAttribute("color", new THREE.BufferAttribute(pulseCol, 3));
+  const pulseMat = new THREE.PointsMaterial({
+    size: 2.3,
+    map: makeGlowSpriteTexture(),
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const pulsePoints = new THREE.Points(pulseGeo, pulseMat);
+  fxGroup.add(pulsePoints);
+
+  let pulseBindings = []; // { tractEntry, lineIdx, phase, speed, dir, color }
+  let rippleMeshes = [];  // { mesh, baseR, phase }
+
+  function rebuildPulseFX() {
+    // 1. Rebuild traveling action-potential particles on recruited streamlines
+    pulseBindings = [];
+    const recruitedPool = [];
+    for (const te of tractEntries) {
+      if (!te.lines.visible || te.activatedLineIndices.length === 0) continue;
+      for (const li of te.activatedLineIndices) {
+        recruitedPool.push({ te, li });
+      }
+    }
+    const count = Math.min(MAX_PULSES, recruitedPool.length * 2);
+    for (let i = 0; i < count; i++) {
+      const pick = recruitedPool[Math.floor((i / count) * recruitedPool.length)];
+      pulseBindings.push({
+        te: pick.te,
+        lineIdx: pick.li,
+        phase: Math.random(),
+        speed: 0.28 + Math.random() * 0.34,
+        dir: i % 2 === 0 ? 1 : -1,
+        color: i % 3 === 0 ? new THREE.Color("#FA4616") : new THREE.Color("#60a5fa"),
+      });
+    }
+    pulseGeo.setDrawRange(0, pulseBindings.length);
+
+    // 2. Rebuild concentric E-field ripple shells around active VTA lobes
+    for (const rm of rippleMeshes) {
+      fxGroup.remove(rm.mesh);
+      rm.mesh.geometry.dispose();
+      rm.mesh.material.dispose();
+    }
+    rippleMeshes = [];
+    const lobes = getActiveVTALobes(leads);
+    for (const lobe of lobes) {
+      for (let k = 0; k < 2; k++) {
+        const g = new THREE.SphereGeometry(1, 22, 16);
+        const m = new THREE.MeshBasicMaterial({
+          color: new THREE.Color(lobe.color),
+          transparent: true,
+          opacity: 0.25,
+          wireframe: false,
+          side: THREE.BackSide,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(g, m);
+        mesh.position.set(lobe.center[0], lobe.center[1], lobe.center[2]);
+        fxGroup.add(mesh);
+        rippleMeshes.push({ mesh, baseR: lobe.r, phase: k * 0.5 });
+      }
+    }
+  }
+
+  function updatePulseFX(dtSec) {
+    fxGroup.visible = signalFxOn;
+    if (!signalFxOn) return;
+
+    // Advance action-potential particles along recruited streamlines
+    const pArr = pulseGeo.attributes.position.array;
+    const cArr = pulseGeo.attributes.color.array;
+    for (let i = 0; i < pulseBindings.length; i++) {
+      const pb = pulseBindings[i];
+      pb.phase = (pb.phase + dtSec * pb.speed) % 1.0;
+      const u = pb.dir > 0 ? pb.phase : 1.0 - pb.phase;
+      const nPts = pb.te.meta.nPts;
+      const fIdx = u * (nPts - 1);
+      const idx0 = Math.min(nPts - 2, Math.floor(fIdx));
+      const frac = fIdx - idx0;
+      const baseOff = pb.lineIdx * nPts * 3;
+      const o0 = baseOff + idx0 * 3;
+      const o1 = o0 + 3;
+      const raw = pb.te.raw;
+      pArr[i * 3] = raw[o0] + (raw[o1] - raw[o0]) * frac;
+      pArr[i * 3 + 1] = raw[o0 + 1] + (raw[o1 + 1] - raw[o0 + 1]) * frac;
+      pArr[i * 3 + 2] = raw[o0 + 2] + (raw[o1 + 2] - raw[o0 + 2]) * frac;
+
+      const env = Math.sin(u * Math.PI);
+      cArr[i * 3] = pb.color.r * (0.65 + 0.5 * env);
+      cArr[i * 3 + 1] = pb.color.g * (0.65 + 0.5 * env);
+      cArr[i * 3 + 2] = pb.color.b * (0.65 + 0.5 * env);
+    }
+    if (pulseBindings.length > 0) {
+      pulseGeo.attributes.position.needsUpdate = true;
+      pulseGeo.attributes.color.needsUpdate = true;
+    }
+
+    // Animate expanding E-field pulse shells
+    for (const rm of rippleMeshes) {
+      rm.phase = (rm.phase + dtSec * 0.55) % 1.0;
+      const sc = rm.baseR * (0.35 + rm.phase * 0.92);
+      rm.mesh.scale.set(sc, sc, sc);
+      rm.mesh.material.opacity = (1.0 - rm.phase) * 0.34;
+    }
+  }
+
+  // ---- 7T Ex Vivo MRI Slices ----
+  const [mriNx, mriNy, mriNz] = mriMeta.shape || [0, 0, 0];
+  const mriOrig = mriMeta.origin || [0, 0, 0];
+  const mriSp = mriMeta.spacing || [0.4, 0.4, 0.4];
+
+  function mriSample(ix, iy, iz) {
+    if (ix < 0 || ix >= mriNx || iy < 0 || iy >= mriNy || iz < 0 || iz >= mriNz) return 0;
+    const raw = mriU8[(ix * mriNy + iy) * mriNz + iz];
+    const v = ((raw / 255 - 0.5) * mriContrast.contrast + 0.5) * mriContrast.brightness * 255;
+    return v < 0 ? 0 : v > 255 ? 255 : v | 0;
+  }
+
+  function mniToMriIdx(x, y, z) {
+    return [
+      Math.max(0, Math.min(mriNx - 1, Math.round((x - mriOrig[0]) / mriSp[0]))),
+      Math.max(0, Math.min(mriNy - 1, Math.round((y - mriOrig[1]) / mriSp[1]))),
+      Math.max(0, Math.min(mriNz - 1, Math.round((z - mriOrig[2]) / mriSp[2]))),
+    ];
+  }
+
+  function makeSlicePlane(w, h) {
+    const buf = new Uint8Array(w * h * 4);
+    const tex = new THREE.DataTexture(buf, w, h, THREE.RGBAFormat);
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide, transparent: true, opacity: 0.88 });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
+    slices3DGroup.add(mesh);
+    return { buf, tex, mesh, w, h };
+  }
+
+  const planeAx = mriNx ? makeSlicePlane(mriNx, mriNy) : null;
+  const planeCor = mriNx ? makeSlicePlane(mriNx, mriNz) : null;
+  const planeSag = mriNx ? makeSlicePlane(mriNy, mriNz) : null;
+
+  if (planeAx) {
+    const wx = (mriNx - 1) * mriSp[0], wy = (mriNy - 1) * mriSp[1], wz = (mriNz - 1) * mriSp[2];
+    const cx = mriOrig[0] + wx / 2, cy = mriOrig[1] + wy / 2, cz = mriOrig[2] + wz / 2;
+    planeAx.mesh.scale.set(wx, wy, 1); planeAx.mesh.position.set(cx, cy, slicePos.z);
+    planeCor.mesh.scale.set(wx, wz, 1); planeCor.mesh.rotation.x = Math.PI / 2; planeCor.mesh.position.set(cx, slicePos.y, cz);
+    planeSag.mesh.scale.set(wy, wz, 1); planeSag.mesh.rotation.set(Math.PI / 2, Math.PI / 2, 0, "ZYX"); planeSag.mesh.position.set(slicePos.x, cy, cz);
+  }
+
+  const cAx = root.querySelector("#fdbs-c-ax");
+  const cCor = root.querySelector("#fdbs-c-cor");
+  const cSag = root.querySelector("#fdbs-c-sag");
+  const lAx = root.querySelector("#fdbs-l-ax");
+  const lCor = root.querySelector("#fdbs-l-cor");
+  const lSag = root.querySelector("#fdbs-l-sag");
+
+  function updateMRISlices() {
+    if (!mriNx) return;
+    const [ix, iy, iz] = mniToMriIdx(slicePos.x, slicePos.y, slicePos.z);
+
+    if (planeAx) {
+      planeAx.mesh.visible = showSlices3D.axial;
+      planeAx.mesh.position.z = mriOrig[2] + iz * mriSp[2];
+      if (showSlices3D.axial || showSlices2D) {
+        const b = planeAx.buf;
+        for (let y = 0; y < mriNy; y++) {
+          for (let x = 0; x < mriNx; x++) {
+            const v = mriSample(x, y, iz);
+            const o = (y * mriNx + x) * 4;
+            b[o] = v; b[o + 1] = v; b[o + 2] = v; b[o + 3] = 255;
+          }
+        }
+        planeAx.tex.needsUpdate = true;
+      }
+    }
+
+    if (planeCor) {
+      planeCor.mesh.visible = showSlices3D.coronal;
+      planeCor.mesh.position.y = mriOrig[1] + iy * mriSp[1];
+      if (showSlices3D.coronal || showSlices2D) {
+        const b = planeCor.buf;
+        for (let z = 0; z < mriNz; z++) {
+          for (let x = 0; x < mriNx; x++) {
+            const v = mriSample(x, iy, z);
+            const o = (z * mriNx + x) * 4;
+            b[o] = v; b[o + 1] = v; b[o + 2] = v; b[o + 3] = 255;
+          }
+        }
+        planeCor.tex.needsUpdate = true;
+      }
+    }
+
+    if (planeSag) {
+      planeSag.mesh.visible = showSlices3D.sagittal;
+      planeSag.mesh.position.x = mriOrig[0] + ix * mriSp[0];
+      if (showSlices3D.sagittal || showSlices2D) {
+        const b = planeSag.buf;
+        for (let z = 0; z < mriNz; z++) {
+          for (let y = 0; y < mriNy; y++) {
+            const v = mriSample(ix, y, z);
+            const o = (z * mriNy + y) * 4;
+            b[o] = v; b[o + 1] = v; b[o + 2] = v; b[o + 3] = 255;
+          }
+        }
+        planeSag.tex.needsUpdate = true;
+      }
+    }
+
+    if (!showSlices2D) return;
+    const lobes = getActiveVTALobes(leads);
+
+    const draw2D = (canvas, w, h, srcBuf, crossU, crossV, planeType) => {
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      const ctx = canvas.getContext("2d");
+      const imgData = ctx.createImageData(w, h);
+      const dst = imgData.data;
+      for (let row = 0; row < h; row++) {
+        const srcRow = h - 1 - row;
+        dst.set(srcBuf.subarray(srcRow * w * 4, (srcRow + 1) * w * 4), row * w * 4);
+      }
+      ctx.putImageData(imgData, 0, 0);
+
+      for (const lobe of lobes) {
+        const c = lobe.center;
+        const r = lobe.r;
+        let distPlane = 0, u = 0, v = 0, spU = 1, spV = 1;
+        if (planeType === "ax") {
+          distPlane = Math.abs(c[2] - slicePos.z);
+          u = (c[0] - mriOrig[0]) / mriSp[0];
+          v = h - 1 - (c[1] - mriOrig[1]) / mriSp[1];
+          spU = mriSp[0]; spV = mriSp[1];
+        } else if (planeType === "cor") {
+          distPlane = Math.abs(c[1] - slicePos.y);
+          u = (c[0] - mriOrig[0]) / mriSp[0];
+          v = h - 1 - (c[2] - mriOrig[2]) / mriSp[2];
+          spU = mriSp[0]; spV = mriSp[2];
+        } else {
+          distPlane = Math.abs(c[0] - slicePos.x);
+          u = (c[1] - mriOrig[1]) / mriSp[1];
+          v = h - 1 - (c[2] - mriOrig[2]) / mriSp[2];
+          spU = mriSp[1]; spV = mriSp[2];
+        }
+        if (distPlane < r) {
+          const rSlice = Math.sqrt(r * r - distPlane * distPlane);
+          ctx.beginPath();
+          ctx.ellipse(u, v, rSlice / spU, rSlice / spV, 0, 0, Math.PI * 2);
+          ctx.fillStyle = lobe.color + "44";
+          ctx.fill();
+          ctx.strokeStyle = lobe.color;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+      }
+
+      ctx.strokeStyle = "rgba(250, 70, 22, 0.72)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(crossU, 0); ctx.lineTo(crossU, h);
+      ctx.moveTo(0, h - 1 - crossV); ctx.lineTo(w, h - 1 - crossV);
+      ctx.stroke();
+    };
+
+    draw2D(cAx, mriNx, mriNy, planeAx.buf, ix, iy, "ax");
+    draw2D(cCor, mriNx, mriNz, planeCor.buf, ix, iz, "cor");
+    draw2D(cSag, mriNy, mriNz, planeSag.buf, iy, iz, "sag");
+
+    lAx.innerHTML = `AXIAL <span class="fdbs-math">z = ${slicePos.z.toFixed(1)}</span> mm`;
+    lCor.innerHTML = `CORONAL <span class="fdbs-math">y = ${slicePos.y.toFixed(1)}</span> mm`;
+    lSag.innerHTML = `SAGITTAL <span class="fdbs-math">x = ${slicePos.x.toFixed(1)}</span> mm`;
+  }
+
+  function getActiveLeadCentroid(lead) {
+    const { list } = getLeadContacts(lead);
+    const act = new Set(normalizeActiveContacts(lead));
+    const sel = list.filter((c) => act.has(c.id));
+    if (sel.length === 0) return [...lead.tip];
+    const m = [0, 0, 0];
+    for (const c of sel) { m[0] += c.center[0]; m[1] += c.center[1]; m[2] += c.center[2]; }
+    return [m[0] / sel.length, m[1] / sel.length, m[2] / sel.length];
+  }
+
+  function bindSliceClick(canvas, planeType) {
+    canvas.addEventListener("pointerdown", (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const uNorm = (e.clientX - rect.left) / rect.width;
+      const vNorm = 1 - (e.clientY - rect.top) / rect.height;
+      const lead = leads[activeLeadIdx];
+      if (!lead) return;
+      const curC = getActiveLeadCentroid(lead);
+      const target = [...curC];
+      if (planeType === "ax") {
+        target[0] = mriOrig[0] + uNorm * (mriNx - 1) * mriSp[0];
+        target[1] = mriOrig[1] + vNorm * (mriNy - 1) * mriSp[1];
+      } else if (planeType === "cor") {
+        target[0] = mriOrig[0] + uNorm * (mriNx - 1) * mriSp[0];
+        target[2] = mriOrig[2] + vNorm * (mriNz - 1) * mriSp[2];
+      } else {
+        target[1] = mriOrig[1] + uNorm * (mriNy - 1) * mriSp[1];
+        target[2] = mriOrig[2] + vNorm * (mriNz - 1) * mriSp[2];
+      }
+      for (let d = 0; d < 3; d++) {
+        lead.tip[d] = Math.round((lead.tip[d] + (target[d] - curC[d])) * 10) / 10;
+      }
+      slicePos = { x: target[0], y: target[1], z: target[2] };
+      updateAll(true);
+      renderSidebar();
+    });
+  }
+  bindSliceClick(cAx, "ax");
+  bindSliceClick(cCor, "cor");
+  bindSliceClick(cSag, "sag");
+
+  // ---- Build Accurate 3D Directional & Ring DBS Leads (Clickable Contacts + Draggable Shaft) ----
+  let interactiveLeadMeshes = [];
+
+  function rebuildLeads3D() {
+    while (leadsGroup.children.length > 0) {
+      const ch = leadsGroup.children.pop();
+      if (ch.geometry) ch.geometry.dispose();
+      if (ch.material) ch.material.dispose();
+    }
+    interactiveLeadMeshes = [];
+
+    leads.forEach((lead, lIdx) => {
+      if (!lead.enabled) return;
+      const activeSet = new Set(normalizeActiveContacts(lead));
+      const { list, dir, quat, spec } = getLeadContacts(lead);
+
+      // Lead insulating shaft (44 mm)
+      const shaftLen = 44;
+      const shaftGeo = new THREE.CylinderGeometry(spec.radius * 0.94, spec.radius * 0.94, shaftLen, 24);
+      const shaftMat = new THREE.MeshPhongMaterial({
+        color: lIdx === activeLeadIdx ? 0xf8fafc : 0xcbd5e1,
+        shininess: 95,
+        specular: 0xffffff,
+      });
+      const shaft = new THREE.Mesh(shaftGeo, shaftMat);
+      shaft.quaternion.copy(quat);
+      shaft.position.set(
+        lead.tip[0] + dir.x * (shaftLen / 2),
+        lead.tip[1] + dir.y * (shaftLen / 2),
+        lead.tip[2] + dir.z * (shaftLen / 2)
+      );
+      shaft.userData = { kind: "lead-shaft", leadIdx: lIdx };
+      leadsGroup.add(shaft);
+      interactiveLeadMeshes.push(shaft);
+
+      // Distal rounded cap
+      const tipGeo = new THREE.SphereGeometry(spec.radius * 0.94, 16, 12);
+      const tipMesh = new THREE.Mesh(tipGeo, shaftMat);
+      tipMesh.position.set(lead.tip[0], lead.tip[1], lead.tip[2]);
+      tipMesh.userData = { kind: "lead-shaft", leadIdx: lIdx };
+      leadsGroup.add(tipMesh);
+      interactiveLeadMeshes.push(tipMesh);
+
+      // Directional orientation marker (radiopaque UF Orange band above C3 for 1-3-3-1 leads)
+      if (spec.levels.includes("seg")) {
+        const mDist = spec.tipOffset + 4 * spec.spacing + 1.0;
+        const mGeo = new THREE.CylinderGeometry(spec.radius * 1.03, spec.radius * 1.03, 0.9, 16, 1, false, -0.45, 0.9);
+        const mMat = new THREE.MeshPhongMaterial({ color: 0x0021a5, emissive: 0x0021a5, emissiveIntensity: 0.4 });
+        const mMesh = new THREE.Mesh(mGeo, mMat);
+        mMesh.quaternion.copy(quat);
+        mMesh.position.set(
+          lead.tip[0] + dir.x * mDist,
+          lead.tip[1] + dir.y * mDist,
+          lead.tip[2] + dir.z * mDist
+        );
+        leadsGroup.add(mMesh);
+      }
+
+      // Render each ring or 106-deg directional arc segment
+      for (const c of list) {
+        const isActive = activeSet.has(c.id);
+        const rOut = spec.radius * (isActive ? 1.12 : 1.05);
+        const cGeo = c.isSegment
+          ? new THREE.CylinderGeometry(rOut, rOut, spec.contactLen, 16, 1, false, c.angleStart, c.angleLen)
+          : new THREE.CylinderGeometry(rOut, rOut, spec.contactLen, 24);
+        const cMat = new THREE.MeshPhongMaterial({
+          color: isActive ? new THREE.Color(lead.color) : 0x334155,
+          emissive: isActive ? new THREE.Color(lead.color) : 0x000000,
+          emissiveIntensity: isActive ? 0.9 : 0,
+          shininess: 130,
+          side: THREE.DoubleSide,
+        });
+        const cMesh = new THREE.Mesh(cGeo, cMat);
+        cMesh.quaternion.copy(quat);
+        cMesh.position.set(c.center[0], c.center[1], c.center[2]);
+        cMesh.userData = { kind: "contact", leadIdx: lIdx, contactId: c.id, isSegment: c.isSegment };
+        leadsGroup.add(cMesh);
+        interactiveLeadMeshes.push(cMesh);
+      }
+    });
+
+    // Render multi-lobe VTA spheres
+    const lobes = getActiveVTALobes(leads);
+    for (const lobe of lobes) {
+      const vtaGeo = new THREE.SphereGeometry(lobe.r, 26, 18);
+      const vtaMat = new THREE.MeshPhongMaterial({
+        color: new THREE.Color(lobe.color),
+        emissive: new THREE.Color(lobe.color),
+        emissiveIntensity: 0.32,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+      });
+      const vtaMesh = new THREE.Mesh(vtaGeo, vtaMat);
+      vtaMesh.position.set(lobe.center[0], lobe.center[1], lobe.center[2]);
+      leadsGroup.add(vtaMesh);
+
+      const wireMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(lobe.color),
+        wireframe: true,
+        transparent: true,
+        opacity: 0.14,
+        depthWrite: false,
+      });
+      const wireMesh = new THREE.Mesh(vtaGeo, wireMat);
+      wireMesh.position.set(lobe.center[0], lobe.center[1], lobe.center[2]);
+      leadsGroup.add(wireMesh);
+    }
+  }
+
+  // ---- Real-Time Localization & Connectomics Computation ----
+  let lastOverlaps = [];
+  let lastTractHits = [];
+  let syncTimer = null;
+
+  function computeLocalizationAndConnectomics(syncToPython = false) {
+    const t0 = performance.now();
+    const lobes = getActiveVTALobes(leads);
+
+    // 1. Structure VTA Overlaps
+    const overlaps = [];
+    const totalVtaVol = lobes.reduce((acc, v) => acc + (4 / 3) * Math.PI * v.r * v.r * v.r, 0) || 1;
+    for (const entry of structEntries) {
+      const s = entry.meta;
+      let near = false;
+      let minDist = 999;
+      for (const v of lobes) {
+        const dx = Math.max(s.bbox[0][0] - v.center[0], 0, v.center[0] - s.bbox[1][0]);
+        const dy = Math.max(s.bbox[0][1] - v.center[1], 0, v.center[1] - s.bbox[1][1]);
+        const dz = Math.max(s.bbox[0][2] - v.center[2], 0, v.center[2] - s.bbox[1][2]);
+        if (Math.hypot(dx, dy, dz) <= v.r) near = true;
+        const dCen = Math.hypot(s.centroid[0] - v.center[0], s.centroid[1] - v.center[1], s.centroid[2] - v.center[2]);
+        if (dCen < minDist) minDist = dCen;
+      }
+      if (!near) continue;
+
+      const pts = entry.pts;
+      const nPts = s.nPts;
+      let inside = 0;
+      for (let i = 0; i < nPts; i++) {
+        const px = pts[i * 3], py = pts[i * 3 + 1], pz = pts[i * 3 + 2];
+        for (const v of lobes) {
+          const d2 = (px - v.center[0]) ** 2 + (py - v.center[1]) ** 2 + (pz - v.center[2]) ** 2;
+          if (d2 <= v.r2) { inside++; break; }
+        }
+      }
+      if (inside > 0) {
+        const structPct = (inside / nPts) * 100;
+        const overlapMm3 = (inside / nPts) * s.volumeMm3;
+        const vtaPct = Math.min(100, (overlapMm3 / totalVtaVol) * 100);
+        overlaps.push({
+          id: s.id, code: s.code, name: s.name, hemi: s.hemi, color: s.color,
+          overlapMm3: Math.round(overlapMm3 * 100) / 100,
+          structPct: Math.round(structPct * 10) / 10,
+          vtaPct: Math.round(vtaPct * 10) / 10,
+          distMm: Math.round(minDist * 10) / 10,
+        });
+      }
+    }
+    overlaps.sort((a, b) => b.overlapMm3 - a.overlapMm3);
+    lastOverlaps = overlaps;
+
+    // 2. Connectomic Fiber Filtering
+    const tractHits = [];
+    for (const te of tractEntries) {
+      const t = te.meta;
+      const inGroup = activeGroups.has(t.group) && visibleHemi[t.hemi];
+      let bboxHit = false;
+      for (const v of lobes) {
+        const dx = Math.max(t.bbox[0][0] - v.center[0], 0, v.center[0] - t.bbox[1][0]);
+        const dy = Math.max(t.bbox[0][1] - v.center[1], 0, v.center[1] - t.bbox[1][1]);
+        const dz = Math.max(t.bbox[0][2] - v.center[2], 0, v.center[2] - t.bbox[1][2]);
+        if (dx * dx + dy * dy + dz * dz <= v.r2) { bboxHit = true; break; }
+      }
+
+      const nLines = t.nLines;
+      const nPts = t.nPts;
+      const raw = te.raw;
+      const colArr = te.colAttr.array;
+      const bc = te.baseColor;
+      const actLines = [];
+
+      if (bboxHit) {
+        let w = 0;
+        for (let l = 0; l < nLines; l++) {
+          const baseOff = l * nPts * 3;
+          let hit = false;
+          for (let p = 0; p < nPts; p++) {
+            const px = raw[baseOff + p * 3], py = raw[baseOff + p * 3 + 1], pz = raw[baseOff + p * 3 + 2];
+            for (const v of lobes) {
+              const d2 = (px - v.center[0]) ** 2 + (py - v.center[1]) ** 2 + (pz - v.center[2]) ** 2;
+              if (d2 <= v.r2) { hit = true; break; }
+            }
+            if (hit) break;
+          }
+          if (hit) actLines.push(l);
+          const r = hit ? Math.min(1, bc.r * 1.15 + 0.22) : bc.r * 0.25;
+          const g = hit ? Math.min(1, bc.g * 1.15 + 0.22) : bc.g * 0.25;
+          const b = hit ? Math.min(1, bc.b * 1.15 + 0.22) : bc.b * 0.25;
+          for (let s = 0; s < (nPts - 1) * 2; s++) {
+            colArr[w++] = r; colArr[w++] = g; colArr[w++] = b;
+          }
+        }
+        te.colAttr.needsUpdate = true;
+      } else if (te.activatedCount > 0) {
+        let w = 0;
+        for (let s = 0; s < nLines * (nPts - 1) * 2; s++) {
+          colArr[w++] = bc.r * 0.45; colArr[w++] = bc.g * 0.45; colArr[w++] = bc.b * 0.45;
+        }
+        te.colAttr.needsUpdate = true;
+      }
+
+      te.activatedLineIndices = actLines;
+      te.activatedCount = actLines.length;
+      te.activatedPct = Math.round((actLines.length / nLines) * 1000) / 10;
+      te.lines.visible = tractsMode === "activated" ? (inGroup && actLines.length > 0) : inGroup;
+
+      if (actLines.length > 0) {
+        tractHits.push({
+          id: t.id, base: t.base, name: t.name, hemi: t.hemi, group: t.group, color: t.color,
+          activatedPct: te.activatedPct, activatedLines: actLines.length, totalLines: nLines,
+        });
+      }
+    }
+    tractHits.sort((a, b) => b.activatedPct - a.activatedPct);
+    lastTractHits = tractHits;
+
+    rebuildPulseFX();
+
+    const dt = (performance.now() - t0).toFixed(1);
+    const activeLead = leads[activeLeadIdx];
+    const ac = activeLead ? getActiveLeadCentroid(activeLead) : [0, 0, 0];
+    statsEl.innerHTML =
+      `<span class="fdbs-math"><b>p</b><sub>MNI</sub> = (${ac[0].toFixed(1)}, ${ac[1].toFixed(1)}, ${ac[2].toFixed(1)})</span> mm &nbsp;|&nbsp; ` +
+      `<b>${overlaps.length}</b> nuclei &nbsp;|&nbsp; <b>${tractHits.length}</b> tracts &nbsp;|&nbsp; <span class="fdbs-math">Δt = ${dt}</span> ms`;
+
+    if (syncToPython) {
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
+        try {
+          // Send lightweight JSON via custom comm message (never POSTs the 31 MB binary traits)
+          if (typeof model.send === "function") {
+            model.send({
+              type: "state_update",
+              selected_preset: presetSel.value,
+              leads: JSON.parse(JSON.stringify(leads)),
+              localization_summary: {
+                activeContactMNI: ac.map((x) => Math.round(x * 100) / 100),
+                overlappingStructures: overlaps.slice(0, 15),
+                activatedTracts: tractHits.slice(0, 20),
+                computeMs: parseFloat(dt),
+              },
+            });
+          }
+        } catch (_err) {
+          // Safe no-op in static/offline web exports
+        }
+      }, 150);
+    }
+  }
+
+  function updateAll(syncToPython = false) {
+    rebuildLeads3D();
+    computeLocalizationAndConnectomics(syncToPython);
+    updateMRISlices();
+  }
+
+  // ---- Sidebar Rendering ----
+  function renderSidebar() {
+    tabBody.innerHTML = "";
+
+    if (activeTab === "localization") {
+      const lead = leads[activeLeadIdx];
+      const activeSet = new Set(normalizeActiveContacts(lead));
+      const { spec } = getLeadContacts(lead);
+      const ac = getActiveLeadCentroid(lead);
+
+      // Build visual electrode contact matrix (proximal C3 top -> distal C0 bottom)
+      const matrixRows = [];
+      for (let lvl = 3; lvl >= 0; lvl--) {
+        if (spec.levels[lvl] === "ring") {
+          const cid = `C${lvl}`;
+          matrixRows.push(
+            `<div class="fdbs-contact-level ring"><button class="fdbs-pill ${activeSet.has(cid) ? "active" : ""}" data-cid="${cid}">${cid} (Ring)</button></div>`
+          );
+        } else {
+          matrixRows.push(
+            `<div class="fdbs-contact-level seg">${SEG_ANGLES.map((s) => {
+              const cid = `C${lvl}${s.suffix}`;
+              return `<button class="fdbs-pill ${activeSet.has(cid) ? "active" : ""}" data-cid="${cid}">${cid}</button>`;
+            }).join("")}</div>`
+          );
+        }
+      }
+
+      const ctrlCard = document.createElement("div");
+      ctrlCard.className = "fdbs-card";
+      ctrlCard.innerHTML = `
+        <div class="fdbs-card-title">
+          <span>DBS Electrode &amp; Steering</span>
+          <label style="display:flex;align-items:center;gap:4px;text-transform:none;font-weight:600;cursor:pointer;">
+            <input type="checkbox" id="fdbs-lead-en" ${lead.enabled ? "checked" : ""}/> Enabled
+          </label>
+        </div>
+        <div class="fdbs-row">
+          <div style="display:flex;gap:5px;flex:1;">
+            ${leads.map((l, i) => `<button class="fdbs-btn ${i === activeLeadIdx ? "active" : ""}" data-lidx="${i}" style="flex:1;">${l.label}</button>`).join("")}
+          </div>
+        </div>
+        <div class="fdbs-row">
+          <span>Model</span>
+          <select class="fdbs-select" id="fdbs-lead-model" style="max-width:220px;">
+            ${Object.keys(LEAD_MODELS).map((m) => `<option value="${m}" ${m === lead.model ? "selected" : ""}>${m}</option>`).join("")}
+          </select>
+        </div>
+        <div style="font-size:11.5px;color:var(--muted);">
+          Multi-Select Contacts / Segments (or click directly on 3D lead):<br/>
+          <span class="fdbs-math"><b>p</b><sub>act</sub> = (${ac[0].toFixed(1)}, ${ac[1].toFixed(1)}, ${ac[2].toFixed(1)})</span> mm
+        </div>
+        <div class="fdbs-contact-matrix">${matrixRows.join("")}</div>
+        <div class="fdbs-slider-row"><span class="fdbs-math">x<sub>tip</sub> (mm)</span><input type="range" id="s-x" min="-32" max="32" step="0.2" value="${lead.tip[0]}"/><span class="fdbs-val" id="v-x">${lead.tip[0].toFixed(1)}</span></div>
+        <div class="fdbs-slider-row"><span class="fdbs-math">y<sub>tip</sub> (mm)</span><input type="range" id="s-y" min="-35" max="18" step="0.2" value="${lead.tip[1]}"/><span class="fdbs-val" id="v-y">${lead.tip[1].toFixed(1)}</span></div>
+        <div class="fdbs-slider-row"><span class="fdbs-math">z<sub>tip</sub> (mm)</span><input type="range" id="s-z" min="-22" max="14" step="0.2" value="${lead.tip[2]}"/><span class="fdbs-val" id="v-z">${lead.tip[2].toFixed(1)}</span></div>
+        <div class="fdbs-slider-row"><span class="fdbs-math">θ<sub>ring</sub> (°)</span><input type="range" id="s-ring" min="25" max="90" step="1" value="${lead.ringDeg}"/><span class="fdbs-val" id="v-ring">${lead.ringDeg}°</span></div>
+        <div class="fdbs-slider-row"><span class="fdbs-math">φ<sub>arc</sub> (°)</span><input type="range" id="s-arc" min="-40" max="40" step="1" value="${lead.arcDeg}"/><span class="fdbs-val" id="v-arc">${lead.arcDeg}°</span></div>
+        <div class="fdbs-slider-row"><span class="fdbs-math">α<sub>rot</sub> (°)</span><input type="range" id="s-rot" min="-180" max="180" step="5" value="${lead.rotDeg || 0}"/><span class="fdbs-val" id="v-rot">${lead.rotDeg || 0}°</span></div>
+        <div class="fdbs-slider-row"><span class="fdbs-math">I (mA)</span><input type="range" id="s-amp" min="0.5" max="6.0" step="0.1" value="${lead.amplitudeMa}"/><span class="fdbs-val" id="v-amp">${lead.amplitudeMa.toFixed(1)} mA</span></div>
+        <div class="fdbs-slider-row"><span class="fdbs-math">r<sub>VTA</sub> (mm)</span><input type="range" id="s-vta" min="0.8" max="5.5" step="0.1" value="${lead.vtaRadiusMm}"/><span class="fdbs-val" id="v-vta">${lead.vtaRadiusMm.toFixed(1)} mm</span></div>
+      `;
+      tabBody.appendChild(ctrlCard);
+
+      const ovCard = document.createElement("div");
+      ovCard.className = "fdbs-card";
+      ovCard.innerHTML = `<div class="fdbs-card-title"><span>VTA Anatomical Localization</span><span>${lastOverlaps.length} hits</span></div><div id="fdbs-ov-list"></div>`;
+      tabBody.appendChild(ovCard);
+      const ovList = ovCard.querySelector("#fdbs-ov-list");
+
+      const fillOverlapList = () => {
+        if (lastOverlaps.length === 0) {
+          ovList.innerHTML = `<div style="font-size:12px;color:var(--muted);">No FOCUS nuclei within active VTA.</div>`;
+          return;
+        }
+        ovList.innerHTML = lastOverlaps.slice(0, 10).map((o) => `
+          <div class="fdbs-bar-item">
+            <div class="fdbs-bar-head">
+              <span style="display:flex;align-items:center;gap:5px;font-weight:700;">
+                <span class="fdbs-dot" style="background:${o.color}"></span>
+                ${o.code} <span style="color:var(--muted);font-weight:400;">(${o.hemi})</span>
+              </span>
+              <span class="fdbs-math">${o.vtaPct}% · ${o.overlapMm3} mm<sup>3</sup></span>
+            </div>
+            <div class="fdbs-bar-track"><div class="fdbs-bar-fill" style="width:${Math.min(100, o.vtaPct)}%;background:${o.color}"></div></div>
+          </div>
+        `).join("");
+      };
+      fillOverlapList();
+
+      ctrlCard.querySelectorAll("[data-lidx]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeLeadIdx = parseInt(btn.dataset.lidx, 10);
+          const c = getActiveLeadCentroid(leads[activeLeadIdx]);
+          slicePos = { x: c[0], y: c[1], z: c[2] };
+          updateAll(false);
+          renderSidebar();
+        });
+      });
+      ctrlCard.querySelector("#fdbs-lead-en").addEventListener("change", (e) => {
+        lead.enabled = e.target.checked;
+        updateAll(true);
+        fillOverlapList();
+      });
+      ctrlCard.querySelector("#fdbs-lead-model").addEventListener("change", (e) => {
+        lead.model = e.target.value;
+        normalizeActiveContacts(lead);
+        updateAll(true);
+        renderSidebar();
+      });
+      ctrlCard.querySelectorAll("[data-cid]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const cid = btn.dataset.cid;
+          const idx = lead.activeContacts.indexOf(cid);
+          if (idx >= 0) {
+            if (lead.activeContacts.length > 1) lead.activeContacts.splice(idx, 1);
+          } else {
+            lead.activeContacts.push(cid);
+          }
+          const c = getActiveLeadCentroid(lead);
+          slicePos = { x: c[0], y: c[1], z: c[2] };
+          updateAll(true);
+          renderSidebar();
+        });
+      });
+
+      const bindSlider = (id, vid, suffix, onChange) => {
+        const sEl = ctrlCard.querySelector(id);
+        const vEl = ctrlCard.querySelector(vid);
+        sEl.addEventListener("input", () => {
+          const val = parseFloat(sEl.value);
+          vEl.textContent = suffix === "°" ? `${val}°` : `${val.toFixed(1)}${suffix}`;
+          onChange(val);
+          const c = getActiveLeadCentroid(lead);
+          slicePos = { x: c[0], y: c[1], z: c[2] };
+          updateAll(true);
+          fillOverlapList();
+        });
+      };
+      bindSlider("#s-x", "#v-x", "", (v) => { lead.tip[0] = v; });
+      bindSlider("#s-y", "#v-y", "", (v) => { lead.tip[1] = v; });
+      bindSlider("#s-z", "#v-z", "", (v) => { lead.tip[2] = v; });
+      bindSlider("#s-ring", "#v-ring", "°", (v) => { lead.ringDeg = v; });
+      bindSlider("#s-arc", "#v-arc", "°", (v) => { lead.arcDeg = v; });
+      bindSlider("#s-rot", "#v-rot", "°", (v) => { lead.rotDeg = v; });
+      bindSlider("#s-amp", "#v-amp", " mA", (v) => {
+        lead.amplitudeMa = v;
+        lead.vtaRadiusMm = ampToVtaRadius(v);
+        ctrlCard.querySelector("#s-vta").value = lead.vtaRadiusMm;
+        ctrlCard.querySelector("#v-vta").textContent = `${lead.vtaRadiusMm.toFixed(1)} mm`;
+      });
+      bindSlider("#s-vta", "#v-vta", " mm", (v) => { lead.vtaRadiusMm = v; });
+
+    } else if (activeTab === "connectomics") {
+      const allGroups = [...new Set(tractsMeta.map((t) => t.group))];
+      const modeCard = document.createElement("div");
+      modeCard.className = "fdbs-card";
+      modeCard.innerHTML = `
+        <div class="fdbs-card-title"><span>Connectomic Fiber Filtering</span><span>154 Tracts</span></div>
+        <div class="fdbs-row">
+          <button class="fdbs-btn ${tractsMode === "activated" ? "active" : ""}" id="tm-act" style="flex:1;">Activated Only</button>
+          <button class="fdbs-btn ${tractsMode === "all" ? "active" : ""}" id="tm-all" style="flex:1;">All Selected</button>
+        </div>
+        <div class="fdbs-list" style="max-height:175px;">
+          ${allGroups.map((g) => {
+            const sample = tractsMeta.find((t) => t.group === g);
+            return `<label class="fdbs-item-check">
+              <input type="checkbox" data-grp="${g}" ${activeGroups.has(g) ? "checked" : ""}/>
+              <span class="fdbs-dot" style="background:${sample?.color || "#FA4616"}"></span>
+              <span>${g}</span>
+            </label>`;
+          }).join("")}
+        </div>
+      `;
+      tabBody.appendChild(modeCard);
+
+      const hitsCard = document.createElement("div");
+      hitsCard.className = "fdbs-card";
+      hitsCard.innerHTML = `
+        <div class="fdbs-card-title"><span>Recruited Pathways (Live)</span><span>${lastTractHits.length} bundles</span></div>
+        <div id="fdbs-tr-hits"></div>
+      `;
+      tabBody.appendChild(hitsCard);
+      const hitsList = hitsCard.querySelector("#fdbs-tr-hits");
+
+      const fillHits = () => {
+        if (lastTractHits.length === 0) {
+          hitsList.innerHTML = `<div style="font-size:12px;color:var(--muted);">No FOCUS connectome fibers intersect active VTA.</div>`;
+          return;
+        }
+        hitsList.innerHTML = lastTractHits.slice(0, 16).map((h) => `
+          <div class="fdbs-bar-item">
+            <div class="fdbs-bar-head">
+              <span style="display:flex;align-items:center;gap:5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                <span class="fdbs-dot" style="background:${h.color}"></span>
+                ${h.name} <span style="color:var(--muted);font-weight:400;">(${h.hemi})</span>
+              </span>
+              <span class="fdbs-math" style="flex-shrink:0;">${h.activatedPct}%</span>
+            </div>
+            <div class="fdbs-bar-track"><div class="fdbs-bar-fill" style="width:${h.activatedPct}%;background:${h.color}"></div></div>
+          </div>
+        `).join("");
+      };
+      fillHits();
+
+      modeCard.querySelector("#tm-act").addEventListener("click", () => { tractsMode = "activated"; computeLocalizationAndConnectomics(false); renderSidebar(); });
+      modeCard.querySelector("#tm-all").addEventListener("click", () => { tractsMode = "all"; computeLocalizationAndConnectomics(false); renderSidebar(); });
+      modeCard.querySelectorAll("[data-grp]").forEach((cb) => {
+        cb.addEventListener("change", () => {
+          if (cb.checked) activeGroups.add(cb.dataset.grp);
+          else activeGroups.delete(cb.dataset.grp);
+          computeLocalizationAndConnectomics(false);
+          fillHits();
+        });
+      });
+
+    } else if (activeTab === "atlas") {
+      const optCard = document.createElement("div");
+      optCard.className = "fdbs-card";
+      optCard.innerHTML = `
+        <div class="fdbs-card-title"><span>Atlas &amp; Whole-Brain Rendering</span></div>
+        <div class="fdbs-slider-row"><span>Brain Shell</span><input type="range" id="s-brain" min="0" max="1" step="0.02" value="${brainOpacity}"/><span class="fdbs-val" id="v-brain">${brainOpacity.toFixed(2)}</span></div>
+        <div class="fdbs-slider-row"><span>Nuclei α</span><input type="range" id="s-op" min="0.1" max="1.0" step="0.05" value="${atlasOpacity}"/><span class="fdbs-val" id="v-op">${Math.round(atlasOpacity * 100)}%</span></div>
+        <div class="fdbs-slider-row"><span>7T Contrast</span><input type="range" id="s-con" min="0.5" max="2.5" step="0.1" value="${mriContrast.contrast}"/><span class="fdbs-val" id="v-con">${mriContrast.contrast.toFixed(1)}</span></div>
+        <div class="fdbs-row" style="padding-top:2px;">
+          <label class="fdbs-item-check"><input type="checkbox" id="h-lh" ${visibleHemi.lh ? "checked" : ""}/> Left</label>
+          <label class="fdbs-item-check"><input type="checkbox" id="h-rh" ${visibleHemi.rh ? "checked" : ""}/> Right</label>
+          <label class="fdbs-item-check"><input type="checkbox" id="h-mid" ${visibleHemi.midline ? "checked" : ""}/> Midline</label>
+        </div>
+      `;
+      tabBody.appendChild(optCard);
+
+      const listCard = document.createElement("div");
+      listCard.className = "fdbs-card";
+      listCard.innerHTML = `
+        <div class="fdbs-card-title"><span>Subcortical Structures</span><button class="fdbs-btn" id="fdbs-clear-all" style="padding:2px 8px;font-size:10.5px;">Clear All</button></div>
+        <input type="text" class="fdbs-search" id="fdbs-search" placeholder="Search STN, GPi, H1, VLP, CM, RN..."/>
+        <div class="fdbs-list" id="fdbs-struct-list" style="max-height:380px;"></div>
+      `;
+      tabBody.appendChild(listCard);
+
+      const uniqueMap = new Map();
+      for (const s of meshesMeta) { if (!uniqueMap.has(s.code)) uniqueMap.set(s.code, s); }
+      const uniqueStructs = [...uniqueMap.values()].sort((a, b) => a.zone.localeCompare(b.zone) || a.code.localeCompare(b.code));
+      const structListEl = listCard.querySelector("#fdbs-struct-list");
+
+      const applyVis = () => {
+        for (const e of structEntries) e.mesh.visible = visibleStructCodes.has(e.meta.code) && visibleHemi[e.meta.hemi];
+      };
+
+      const renderList = (q = "") => {
+        const ql = q.trim().toLowerCase();
+        const filtered = ql
+          ? uniqueStructs.filter((s) => s.code.toLowerCase().includes(ql) || s.name.toLowerCase().includes(ql) || s.zone.toLowerCase().includes(ql))
+          : uniqueStructs;
+        structListEl.innerHTML = filtered.map((s) => `
+          <label class="fdbs-item-check">
+            <input type="checkbox" data-code="${s.code}" ${visibleStructCodes.has(s.code) ? "checked" : ""}/>
+            <span class="fdbs-dot" style="background:${s.color}"></span>
+            <span style="font-weight:700;min-width:44px;">${s.code}</span>
+            <span style="color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${s.name}</span>
+          </label>
+        `).join("");
+        structListEl.querySelectorAll("[data-code]").forEach((cb) => {
+          cb.addEventListener("change", () => {
+            if (cb.checked) visibleStructCodes.add(cb.dataset.code);
+            else visibleStructCodes.delete(cb.dataset.code);
+            applyVis();
+          });
+        });
+      };
+      renderList();
+
+      listCard.querySelector("#fdbs-search").addEventListener("input", (e) => renderList(e.target.value));
+      listCard.querySelector("#fdbs-clear-all").addEventListener("click", () => {
+        visibleStructCodes.clear(); applyVis(); renderList(listCard.querySelector("#fdbs-search").value);
+      });
+      optCard.querySelector("#s-brain").addEventListener("input", (e) => {
+        brainOpacity = parseFloat(e.target.value);
+        optCard.querySelector("#v-brain").textContent = brainOpacity.toFixed(2);
+        if (brainShellMat && brainShellMesh) {
+          brainShellMat.opacity = brainOpacity;
+          brainShellMesh.visible = brainOpacity > 0.005;
+        }
+        const bBtn = root.querySelector("#fdbs-brain-toggle");
+        if (bBtn) bBtn.classList.toggle("active", brainOpacity > 0.005);
+      });
+      optCard.querySelector("#s-op").addEventListener("input", (e) => {
+        atlasOpacity = parseFloat(e.target.value);
+        optCard.querySelector("#v-op").textContent = `${Math.round(atlasOpacity * 100)}%`;
+        for (const en of structEntries) en.mat.opacity = atlasOpacity;
+      });
+      optCard.querySelector("#s-con").addEventListener("input", (e) => {
+        mriContrast.contrast = parseFloat(e.target.value);
+        optCard.querySelector("#v-con").textContent = mriContrast.contrast.toFixed(1);
+        updateMRISlices();
+      });
+      ["lh", "rh", "midline"].forEach((h) => {
+        optCard.querySelector(`#h-${h === "midline" ? "mid" : h}`).addEventListener("change", (e) => {
+          visibleHemi[h] = e.target.checked;
+          applyVis();
+          computeLocalizationAndConnectomics(false);
+        });
+      });
+    }
+  }
+
+  // ---- Publication-Grade PDF Export (3D Snapshot + 7T MRI Slices + Tables) ----
+  async function exportPDFReport() {
+    const btn = root.querySelector("#fdbs-export-pdf");
+    const oldText = btn.textContent;
+    btn.textContent = "Building PDF...";
+    btn.disabled = true;
+    try {
+      const { jsPDF } = await import("https://esm.sh/jspdf@2.5.2");
+      const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+
+      // Ensure fresh 3D & 2D renders
+      renderer.render(scene, camera);
+      const img3D = renderer.domElement.toDataURL("image/png");
+      const wasHidden = !showSlices2D;
+      if (wasHidden) { showSlices2D = true; updateMRISlices(); }
+      const imgAx = cAx.toDataURL("image/png");
+      const imgCor = cCor.toDataURL("image/png");
+      const imgSag = cSag.toDataURL("image/png");
+      if (wasHidden) { showSlices2D = false; }
+
+      // UF Branded Header Banner
+      doc.setFillColor(0, 33, 165);
+      doc.rect(0, 0, 210, 24, "F");
+      doc.setFillColor(250, 70, 22);
+      doc.rect(0, 24, 210, 2.2, "F");
+      doc.setTextColor(255, 255, 255);
+      doc.setFont("times", "bold");
+      doc.setFontSize(18);
+      doc.text("FOCUS of Fixel", 14, 12);
+      doc.setFont("times", "italic");
+      doc.setFontSize(10);
+      doc.text("Subcortical Localization & Connectomics  |  Friedrich et al., Neuron (2027)  |  doi:10.1016/j.neuron.2026.11.003", 14, 19);
+
+      // Metadata line
+      doc.setTextColor(20, 30, 55);
+      doc.setFont("times", "normal");
+      doc.setFontSize(9.5);
+      doc.text(`Target Preset: ${presetSel.value}     |     Generated: ${new Date().toLocaleString()}`, 14, 33);
+
+      // 3D Viewport Image
+      const aspect = (renderer.domElement.width || 16) / (renderer.domElement.height || 9);
+      const w3d = 182;
+      const h3d = Math.min(82, w3d / aspect);
+      doc.setDrawColor(0, 33, 165);
+      doc.setLineWidth(0.4);
+      doc.addImage(img3D, "PNG", 14, 37, w3d, h3d);
+      doc.rect(14, 37, w3d, h3d);
+
+      // 7T Ex Vivo MRI Tri-Planar Strip
+      let y = 37 + h3d + 6;
+      doc.setFont("times", "bold");
+      doc.setFontSize(11);
+      doc.setTextColor(0, 33, 165);
+      doc.text("7T Ex Vivo MNI Tri-Planar Slices (0.4 mm Subcortical Crop)", 14, y);
+      y += 3;
+      const sw = 58, sh = 42;
+      doc.addImage(imgAx, "PNG", 14, y, sw, sh);
+      doc.addImage(imgCor, "PNG", 76, y, sw, sh);
+      doc.addImage(imgSag, "PNG", 138, y, sw, sh);
+      doc.setFont("times", "italic");
+      doc.setFontSize(8.5);
+      doc.setTextColor(50, 65, 95);
+      doc.text(`Axial z = ${slicePos.z.toFixed(1)} mm`, 14, y + sh + 4);
+      doc.text(`Coronal y = ${slicePos.y.toFixed(1)} mm`, 76, y + sh + 4);
+      doc.text(`Sagittal x = ${slicePos.x.toFixed(1)} mm`, 138, y + sh + 4);
+      y += sh + 10;
+
+      // Lead Parameters Table
+      doc.setFont("times", "bold");
+      doc.setFontSize(11);
+      doc.setTextColor(0, 33, 165);
+      doc.text("1. DBS Electrode & Stimulation Parameters", 14, y);
+      y += 5;
+      doc.setFont("times", "normal");
+      doc.setFontSize(9);
+      doc.setTextColor(15, 23, 42);
+      for (const l of leads) {
+        if (!l.enabled) continue;
+        const c = getActiveLeadCentroid(l);
+        const line = `${l.label} (${l.model}): Tip=(${l.tip.join(", ")}) mm | Active=[${l.activeContacts.join(", ")}] | ` +
+          `Centroid=(${c.map((v) => v.toFixed(1)).join(", ")}) mm | I=${l.amplitudeMa.toFixed(1)} mA (r_VTA=${l.vtaRadiusMm.toFixed(1)} mm) | ` +
+          `Ring=${l.ringDeg} deg, Arc=${l.arcDeg} deg, Rot=${l.rotDeg || 0} deg`;
+        const split = doc.splitTextToSize(line, 182);
+        doc.text(split, 14, y);
+        y += split.length * 4.5 + 1.5;
+      }
+
+      // Page 2 for detailed Localization & Connectomics tables
+      doc.addPage();
+      doc.setFillColor(0, 33, 165);
+      doc.rect(0, 0, 210, 12, "F");
+      doc.setTextColor(255, 255, 255);
+      doc.setFont("times", "bold");
+      doc.setFontSize(11);
+      doc.text("FOCUS of Fixel — Quantitative Localization & Connectomics", 14, 8);
+
+      let y2 = 22;
+      doc.setTextColor(0, 33, 165);
+      doc.setFontSize(12);
+      doc.text("2. VTA Anatomical Localization (FOCUS 100 um Nuclei)", 14, y2);
+      y2 += 6;
+      doc.setFont("times", "bold");
+      doc.setFontSize(9.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text("Code", 14, y2);
+      doc.text("Structure Name", 34, y2);
+      doc.text("Hemi", 112, y2);
+      doc.text("% VTA", 130, y2);
+      doc.text("Overlap (mm3)", 150, y2);
+      doc.text("Dist (mm)", 180, y2);
+      doc.line(14, y2 + 1.5, 196, y2 + 1.5);
+      y2 += 6;
+
+      doc.setFont("times", "normal");
+      for (const o of lastOverlaps.slice(0, 18)) {
+        doc.text(o.code, 14, y2);
+        doc.text(o.name.slice(0, 42), 34, y2);
+        doc.text(o.hemi, 112, y2);
+        doc.text(`${o.vtaPct}%`, 130, y2);
+        doc.text(`${o.overlapMm3}`, 150, y2);
+        doc.text(`${o.distMm}`, 180, y2);
+        y2 += 5.2;
+      }
+
+      y2 += 8;
+      doc.setFont("times", "bold");
+      doc.setFontSize(12);
+      doc.setTextColor(250, 70, 22);
+      doc.text("3. Connectomic Fiber Filtering (Recruited FOCUS Pathways)", 14, y2);
+      y2 += 6;
+      doc.setFontSize(9.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text("Pathway", 14, y2);
+      doc.text("Circuit Group", 95, y2);
+      doc.text("Hemi", 150, y2);
+      doc.text("% Recruited", 166, y2);
+      doc.line(14, y2 + 1.5, 196, y2 + 1.5);
+      y2 += 6;
+
+      doc.setFont("times", "normal");
+      for (const h of lastTractHits.slice(0, 22)) {
+        if (y2 > 280) break;
+        doc.text(h.name.slice(0, 44), 14, y2);
+        doc.text(h.group.slice(0, 28), 95, y2);
+        doc.text(h.hemi, 150, y2);
+        doc.text(`${h.activatedPct}% (${h.activatedLines}/${h.totalLines})`, 166, y2);
+        y2 += 5.2;
+      }
+
+      doc.save("FOCUS_of_Fixel_Report.pdf");
+    } catch (err) {
+      console.error("PDF export failed:", err);
+      alert("PDF export failed: " + err.message);
+    } finally {
+      btn.textContent = oldText;
+      btn.disabled = false;
+    }
+  }
+
+  // ---- Interactive 3D Raycasting: Click Contacts, Drag Lead Shaft, Hover Tooltip ----
+  const raycaster = new THREE.Raycaster();
+  const mouse = new THREE.Vector2();
+  const dragPlane = new THREE.Plane();
+  const dragIntersect = new THREE.Vector3();
+  const dragOffset = new THREE.Vector3();
+  let draggingLeadIdx = -1;
+  let pointerDownXY = [0, 0];
+
+  function updateMouse(e) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    return rect;
+  }
+
+  renderer.domElement.addEventListener("pointerdown", (e) => {
+    pointerDownXY = [e.clientX, e.clientY];
+    updateMouse(e);
+    raycaster.setFromCamera(mouse, camera);
+    const leadHits = raycaster.intersectObjects(interactiveLeadMeshes, false);
+    if (leadHits.length > 0) {
+      const ud = leadHits[0].object.userData;
+      if (ud.kind === "lead-shaft" && (dragLeadMode || e.shiftKey)) {
+        draggingLeadIdx = ud.leadIdx;
+        activeLeadIdx = ud.leadIdx;
+        controls.enabled = false;
+        const camDir = new THREE.Vector3();
+        camera.getWorldDirection(camDir);
+        const tipV = new THREE.Vector3(...leads[draggingLeadIdx].tip);
+        dragPlane.setFromNormalAndCoplanarPoint(camDir, leadHits[0].point);
+        dragOffset.copy(tipV).sub(leadHits[0].point);
+        renderer.domElement.style.cursor = "grabbing";
+      }
+    }
+  });
+
+  renderer.domElement.addEventListener("pointermove", (e) => {
+    const rect = updateMouse(e);
+    raycaster.setFromCamera(mouse, camera);
+
+    if (draggingLeadIdx >= 0) {
+      if (raycaster.ray.intersectPlane(dragPlane, dragIntersect)) {
+        const newTip = dragIntersect.clone().add(dragOffset);
+        const lead = leads[draggingLeadIdx];
+        lead.tip = [
+          Math.round(Math.max(-35, Math.min(35, newTip.x)) * 10) / 10,
+          Math.round(Math.max(-38, Math.min(20, newTip.y)) * 10) / 10,
+          Math.round(Math.max(-25, Math.min(18, newTip.z)) * 10) / 10,
+        ];
+        const c = getActiveLeadCentroid(lead);
+        slicePos = { x: c[0], y: c[1], z: c[2] };
+        updateAll(true);
+      }
+      return;
+    }
+
+    // Hover priority: Lead contacts/shaft first, then Atlas structures
+    const leadHits = raycaster.intersectObjects(interactiveLeadMeshes, false);
+    if (leadHits.length > 0) {
+      const ud = leadHits[0].object.userData;
+      const lead = leads[ud.leadIdx];
+      renderer.domElement.style.cursor = ud.kind === "contact" ? "pointer" : (dragLeadMode ? "grab" : "pointer");
+      tooltip.style.display = "block";
+      tooltip.style.left = `${e.clientX - rect.left + 12}px`;
+      tooltip.style.top = `${e.clientY - rect.top + 12}px`;
+      if (ud.kind === "contact") {
+        const isAct = lead.activeContacts.includes(ud.contactId);
+        tooltip.innerHTML = `<div style="font-weight:700;color:${lead.color};">${lead.label} · ${ud.contactId}</div>
+          <div style="font-size:11px;">${ud.isSegment ? "Directional Segment (120°)" : "Full Ring Contact"} · <b>${isAct ? "ACTIVE" : "Inactive"}</b></div>
+          <div style="font-size:10.5px;color:#9db4d8;">Click to toggle contact on/off</div>`;
+      } else {
+        tooltip.innerHTML = `<div style="font-weight:700;color:${lead.color};">${lead.label}</div>
+          <div style="font-size:11px;">${lead.model}</div>
+          <div style="font-size:10.5px;color:#9db4d8;">${dragLeadMode ? "Drag to reposition lead" : "Click to select · Shift+Drag (or Move Lead) to reposition"}</div>`;
+      }
+      return;
+    }
+
+    renderer.domElement.style.cursor = "default";
+    const visMeshes = meshList.filter((m) => m.visible);
+    const hits = raycaster.intersectObjects(visMeshes, false);
+    if (hits.length > 0) {
+      const s = hits[0].object.userData.struct;
+      tooltip.style.display = "block";
+      tooltip.style.left = `${e.clientX - rect.left + 12}px`;
+      tooltip.style.top = `${e.clientY - rect.top + 12}px`;
+      tooltip.innerHTML = `
+        <div style="font-weight:700;color:${s.color};">${s.code} (${s.hemi})</div>
+        <div style="font-size:11.5px;">${s.name}</div>
+        <div style="font-size:10.5px;color:#9db4d8;margin-top:2px;">
+          ${s.zone} · <span class="fdbs-math">V = ${s.volumeMm3}</span> mm<sup>3</sup><br/>
+          <span class="fdbs-math"><b>c</b> = (${s.centroid.join(", ")})</span> mm
+        </div>
+      `;
+    } else {
+      tooltip.style.display = "none";
+    }
+  });
+
+  renderer.domElement.addEventListener("pointerup", (e) => {
+    if (draggingLeadIdx >= 0) {
+      draggingLeadIdx = -1;
+      controls.enabled = true;
+      renderer.domElement.style.cursor = "default";
+      renderSidebar();
+      return;
+    }
+    // Detect crisp click (not orbit drag)
+    const moved = Math.hypot(e.clientX - pointerDownXY[0], e.clientY - pointerDownXY[1]);
+    if (moved < 5) {
+      updateMouse(e);
+      raycaster.setFromCamera(mouse, camera);
+      const leadHits = raycaster.intersectObjects(interactiveLeadMeshes, false);
+      if (leadHits.length > 0) {
+        const ud = leadHits[0].object.userData;
+        activeLeadIdx = ud.leadIdx;
+        const lead = leads[activeLeadIdx];
+        if (ud.kind === "contact") {
+          const idx = lead.activeContacts.indexOf(ud.contactId);
+          if (idx >= 0) {
+            if (lead.activeContacts.length > 1) lead.activeContacts.splice(idx, 1);
+          } else {
+            lead.activeContacts.push(ud.contactId);
+          }
+          const c = getActiveLeadCentroid(lead);
+          slicePos = { x: c[0], y: c[1], z: c[2] };
+          updateAll(true);
+        }
+        renderSidebar();
+      }
+    }
+  });
+
+  renderer.domElement.addEventListener("pointerleave", () => { tooltip.style.display = "none"; });
+
+  // ---- Rock-Solid Floating Pill Drawers & Toolbar Events ----
+  drawerWrap.addEventListener("pointerdown", (e) => e.stopPropagation());
+  hudDock.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+  drawerWrap.addEventListener("mouseenter", () => {
+    drawerWrap.classList.add("open");
+  });
+  drawerWrap.addEventListener("mouseleave", () => {
+    if (!drawerPinned) drawerWrap.classList.remove("open");
+  });
+  root.querySelector("#fdbs-drawer-launcher").addEventListener("click", (e) => {
+    e.stopPropagation();
+    drawerPinned = !drawerPinned;
+    drawerWrap.classList.toggle("open", drawerPinned);
+    pinBtn.textContent = drawerPinned ? "Unpin" : "Pin";
+    pinBtn.classList.toggle("active", drawerPinned);
+  });
+  pinBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    drawerPinned = !drawerPinned;
+    drawerWrap.classList.toggle("open", drawerPinned);
+    pinBtn.textContent = drawerPinned ? "Unpin" : "Pin";
+    pinBtn.classList.toggle("active", drawerPinned);
+  });
+
+  hudDock.addEventListener("mouseenter", () => {
+    hudDock.classList.add("open");
+  });
+  hudDock.addEventListener("mouseleave", () => {
+    if (!hudPinned) hudDock.classList.remove("open");
+  });
+  root.querySelector("#fdbs-hud-trigger").addEventListener("click", (e) => {
+    e.stopPropagation();
+    hudPinned = !hudPinned;
+    hudDock.classList.toggle("open", hudPinned);
+  });
+
+  root.querySelector("#fdbs-brain-toggle").addEventListener("click", (e) => {
+    e.stopPropagation();
+    brainOpacity = brainOpacity > 0.005 ? 0.0 : 0.14;
+    if (brainShellMat && brainShellMesh) {
+      brainShellMat.opacity = brainOpacity;
+      brainShellMesh.visible = brainOpacity > 0.005;
+    }
+    e.target.classList.toggle("active", brainOpacity > 0.005);
+    if (activeTab === "atlas") renderSidebar();
+  });
+
+  root.querySelectorAll(".fdbs-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      root.querySelectorAll(".fdbs-tab").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      activeTab = btn.dataset.tab;
+      renderSidebar();
+    });
+  });
+
+  presetSel.addEventListener("change", () => {
+    const p = CLINICAL_PRESETS[presetSel.value];
+    if (!p) return;
+    leads = JSON.parse(JSON.stringify(p.leads));
+    leads.forEach(normalizeActiveContacts);
+    activeLeadIdx = 0;
+    visibleStructCodes = new Set(p.structures);
+    for (const e of structEntries) e.mesh.visible = visibleStructCodes.has(e.meta.code) && visibleHemi[e.meta.hemi];
+    const c = getActiveLeadCentroid(leads[0]);
+    slicePos = { x: c[0], y: c[1], z: c[2] };
+    camera.position.set(...p.cam);
+    controls.target.set(...p.target);
+    controls.update();
+    updateAll(true);
+    renderSidebar();
+  });
+
+  root.querySelector("#fdbs-toggle-2d").addEventListener("click", (e) => {
+    showSlices2D = !showSlices2D;
+    e.target.classList.toggle("active", showSlices2D);
+    root.querySelector("#fdbs-slices-strip").classList.toggle("hidden", !showSlices2D);
+    onResize();
+    updateMRISlices();
+  });
+
+  root.querySelector("#fdbs-toggle-fx").addEventListener("click", (e) => {
+    signalFxOn = !signalFxOn;
+    e.target.classList.toggle("active", signalFxOn);
+  });
+
+  root.querySelector("#fdbs-drag-mode").addEventListener("click", (e) => {
+    dragLeadMode = !dragLeadMode;
+    e.target.classList.toggle("active", dragLeadMode);
+  });
+
+  root.querySelector("#fdbs-theme").addEventListener("click", () => {
+    const next = root.dataset.theme === "dark" ? "light" : "dark";
+    root.dataset.theme = next;
+    if (brainShellMat) {
+      brainShellMat.color.set(next === "dark" ? "#b8d4ff" : "#3b69c4");
+      brainShellMat.emissiveIntensity = next === "dark" ? 0.14 : 0.04;
+    }
+  });
+
+  root.querySelector("#fdbs-export-pdf").addEventListener("click", exportPDFReport);
+
+  root.querySelector("#fdbs-export-json").addEventListener("click", () => {
+    const payload = {
+      app: "FOCUS of Fixel",
+      atlas: "FOCUS Atlas (Friedrich et al., Neuron 2027)",
+      doi: "https://doi.org/10.1016/j.neuron.2026.11.003",
+      preset: presetSel.value,
+      leads,
+      overlappingStructures: lastOverlaps,
+      activatedTracts: lastTractHits,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "FOCUS_of_Fixel_Report.json";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+
+  root.querySelectorAll("[data-cam]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const k = btn.dataset.cam;
+      if (k === "ant") { camera.position.set(0, 56, 4); controls.target.set(0, -10, -6); }
+      else if (k === "post") { camera.position.set(0, -62, 6); controls.target.set(0, -12, -6); }
+      else if (k === "left") { camera.position.set(-56, -12, 4); controls.target.set(0, -12, -6); }
+      else if (k === "right") { camera.position.set(56, -12, 4); controls.target.set(0, -12, -6); }
+      else if (k === "sup") { camera.position.set(0, -14, 58); controls.target.set(0, -12, -6); }
+      else if (k === "focus") {
+        const c = getActiveLeadCentroid(leads[activeLeadIdx]);
+        controls.target.set(c[0], c[1], c[2]);
+        camera.position.set(c[0] + (c[0] < 0 ? -24 : 24), c[1] - 20, c[2] + 8);
+      }
+      controls.update();
+    });
+  });
+
+  const bind3DSliceBtn = (id, key) => {
+    const b = root.querySelector(id);
+    b.classList.toggle("active", showSlices3D[key]);
+    b.addEventListener("click", () => {
+      showSlices3D[key] = !showSlices3D[key];
+      b.classList.toggle("active", showSlices3D[key]);
+      updateMRISlices();
+    });
+  };
+  bind3DSliceBtn("#fdbs-3d-ax", "axial");
+  bind3DSliceBtn("#fdbs-3d-cor", "coronal");
+  bind3DSliceBtn("#fdbs-3d-sag", "sagittal");
+
+  // ---- Resize & 60 FPS Animation Loop ----
+  function onResize() {
+    const w = viewport.clientWidth || 800;
+    const h = viewport.clientHeight || 520;
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h, false);
+  }
+  const ro = new ResizeObserver(onResize);
+  ro.observe(viewport);
+  onResize();
+
+  let rafId = 0;
+  let lastTime = performance.now();
+  function animate(now) {
+    rafId = requestAnimationFrame(animate);
+    const dtSec = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+    controls.update();
+    updatePulseFX(dtSec);
+    renderer.render(scene, camera);
+  }
+
+  updateAll(true);
+  renderSidebar();
+  rafId = requestAnimationFrame(animate);
+  console.log(`[FOCUS of Fixel] Ready in ${(performance.now() - tStart).toFixed(0)} ms`);
+
+  return () => {
+    cancelAnimationFrame(rafId);
+    ro.disconnect();
+    renderer.dispose();
+  };
+}
+
+export default { render };
