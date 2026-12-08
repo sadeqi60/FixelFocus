@@ -3,97 +3,65 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FOCUS of Fixel — Subcortical DBS Localization &amp; Connectomics</title>
-  <link rel="stylesheet" href="./focus_dbs_app/static/focus_dbs_widget.css" />
+  <title>Focus on Fixel — Native-to-MNI DBS Localization &amp; Connectomics</title>
+  <link rel="stylesheet" href="./focus_fixel_app/static/focus_fixel_widget.css" />
   <style>
     html, body {
-      margin: 0;
-      padding: 0;
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
       background: #040b1d;
       font-family: "Source Sans 3", "Helvetica Neue", Helvetica, Arial, sans-serif;
     }
-    #app {
-      width: 100vw;
-      height: 100vh;
-    }
-    #app .fdbs-root {
-      height: 100vh !important;
-      border-radius: 0 !important;
-      border: none !important;
-    }
+    #app { width: 100vw; height: 100vh; }
+    #app .fdbs-root { height: 100vh !important; border-radius: 0 !important; border: none !important; }
     .ff-loader {
-      position: fixed;
-      inset: 0;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 16px;
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 16px;
       background: radial-gradient(circle at 50% 45%, #0e2458 0%, #040b1d 72%);
-      color: #f8fafc;
-      z-index: 999;
-      transition: opacity 0.35s ease;
+      color: #f8fafc; z-index: 999; transition: opacity 0.35s ease;
     }
-    .ff-loader.done {
-      opacity: 0;
-      pointer-events: none;
-    }
-    .ff-loader-title {
-      font-family: "Playfair Display", Georgia, serif;
-      font-size: 32px;
-      font-weight: 800;
-      letter-spacing: 0.02em;
-    }
-    .ff-loader-sub {
-      font-size: 15px;
-      color: #c4d7f2;
-    }
+    .ff-loader.done { opacity: 0; pointer-events: none; }
+    .ff-loader-title { font-family: "Playfair Display", Georgia, serif; font-size: 32px; font-weight: 800; }
+    .ff-loader-sub { font-size: 15px; color: #c4d7f2; }
     .ff-bar-wrap {
-      width: 320px;
-      height: 7px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.14);
-      overflow: hidden;
+      width: 340px; height: 7px; border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14); overflow: hidden;
       border: 1px solid rgba(147, 197, 253, 0.25);
     }
     .ff-bar-fill {
-      width: 5%;
-      height: 100%;
+      width: 5%; height: 100%;
       background: linear-gradient(90deg, #0021A5, #FA4616);
-      border-radius: 999px;
-      transition: width 0.2s ease;
+      border-radius: 999px; transition: width 0.2s ease;
     }
   </style>
 </head>
 <body>
   <div class="ff-loader" id="ff-loader">
-    <div class="ff-loader-title">FOCUS of Fixel</div>
-    <div class="ff-loader-sub" id="ff-status">Loading 164 FOCUS nuclei, 154 fiber tracts &amp; 7T MNI volume…</div>
+    <div class="ff-loader-title">Focus on Fixel</div>
+    <div class="ff-loader-sub" id="ff-status">Loading 164 FOCUS nuclei, 154 tracts, 7T MNI &amp; registration reference…</div>
     <div class="ff-bar-wrap"><div class="ff-bar-fill" id="ff-bar"></div></div>
   </div>
   <div id="app"></div>
 
   <script type="module">
-    import widget from "./focus_dbs_app/static/focus_dbs_widget.js";
+    import widget from "./focus_fixel_app/static/focus_fixel_widget.js";
 
     const statusEl = document.getElementById("ff-status");
     const barEl = document.getElementById("ff-bar");
     const loaderEl = document.getElementById("ff-loader");
     const appEl = document.getElementById("app");
 
-    const base = "./focus_dbs_app/cache/";
+    const base = "./focus_fixel_app/cache/";
     const files = [
       { key: "meshes_meta", url: base + "atlas_meshes.json", kind: "json" },
       { key: "tracts_meta", url: base + "connectome_tracts.json", kind: "json" },
       { key: "mri_meta", url: base + "mri_subcortex.json", kind: "json" },
       { key: "brain_meta", url: base + "brain_shell.json", kind: "json" },
+      { key: "mni_ref_meta", url: base + "mni_ref_2mm.json", kind: "json" },
       { key: "meshes_bin", url: base + "atlas_meshes.bin", kind: "bin" },
       { key: "tracts_bin", url: base + "connectome_tracts.bin", kind: "bin" },
       { key: "mri_bin", url: base + "mri_subcortex.bin", kind: "bin" },
       { key: "brain_bin", url: base + "brain_shell.bin", kind: "bin" },
+      { key: "mni_ref_bin", url: base + "mni_ref_2mm.bin", kind: "bin" },
     ];
 
     async function boot() {
@@ -112,19 +80,14 @@
           files.map(async (f) => {
             const resp = await fetch(f.url);
             if (!resp.ok) throw new Error(`HTTP ${resp.status} loading ${f.url}`);
-            if (f.kind === "json") {
-              state[f.key] = await resp.json();
-            } else {
-              const buf = await resp.arrayBuffer();
-              state[f.key] = new DataView(buf);
-            }
+            if (f.kind === "json") state[f.key] = await resp.json();
+            else state[f.key] = new DataView(await resp.arrayBuffer());
             done++;
             barEl.style.width = `${Math.round((done / files.length) * 100)}%`;
-            statusEl.textContent = `Loaded ${done} / ${files.length} FOCUS atlas payloads…`;
+            statusEl.textContent = `Loaded ${done} / ${files.length} Focus on Fixel payloads…`;
           })
         );
 
-        // Lightweight anywidget-compatible model shim for standalone static web deployment
         const listeners = new Map();
         const model = {
           get: (k) => state[k],
@@ -141,7 +104,7 @@
         loaderEl.classList.add("done");
         setTimeout(() => loaderEl.remove(), 400);
       } catch (err) {
-        statusEl.textContent = `Failed to load FOCUS of Fixel: ${err.message}`;
+        statusEl.textContent = `Failed to load Focus on Fixel: ${err.message}`;
         barEl.style.background = "#ef4444";
         console.error(err);
       }

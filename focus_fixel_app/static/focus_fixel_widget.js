@@ -1,5 +1,18 @@
 import * as THREE from "https://esm.sh/three@0.170.0";
 import { OrbitControls } from "https://esm.sh/three@0.170.0/examples/jsm/controls/OrbitControls.js";
+import {
+  buildMniRefVolume,
+  coregisterCTtoMRI,
+  detectPostopModality,
+  generateSyntheticNativeCase,
+  mat4Identity,
+  mat4Mul,
+  normalizeMRItoMNI,
+  parseNiftiFile,
+  reconstructLeadsFromCT,
+  reconstructLeadsFromPostopMRI,
+  resampleToSubcortexGrid,
+} from "./pipeline.js";
 
 const LEAD_MODELS = {
   "Boston Vercise Cartesia (1-3-3-1)": { radius: 0.65, contactLen: 1.5, spacing: 2.0, tipOffset: 0.75, levels: ["ring", "seg", "seg", "ring"] },
@@ -202,10 +215,37 @@ function render({ model, el }) {
   const tractsMeta = model.get("tracts_meta")?.tracts || [];
   const mriMeta = model.get("mri_meta") || {};
   const brainMeta = model.get("brain_meta") || {};
+  const mniRefMeta = model.get("mni_ref_meta") || {};
   const meshesU8 = toUint8View(model.get("meshes_bin"));
   const tractsU8 = toUint8View(model.get("tracts_bin"));
   const mriU8 = toUint8View(model.get("mri_bin"));
   const brainU8 = toUint8View(model.get("brain_bin"));
+  const mniRefU8 = toUint8View(model.get("mni_ref_bin"));
+  const mniRefVol = mniRefMeta.shape && mniRefU8.byteLength > 0 ? buildMniRefVolume(mniRefMeta, mniRefU8) : null;
+
+  // Patient Native-to-MNI Pipeline State (100% client-side, zero PHI upload)
+  const patient = {
+    mriVol: null,
+    ctVol: null,
+    onnxModelBuffer: null,
+    onnxModelName: "",
+    mriToCtMat: mat4Identity(),
+    mniToNativeMriMat: mat4Identity(),
+    warpedMriU8: null,
+    warpedCtU8: null,
+    sliceSource: "7t", // "7t" | "patient_mri" | "patient_ct" | "blend"
+    postopModality: "ct", // "ct" | "mri"
+    brainShiftPass: true,
+    huThreshold: 1800,
+    mriVoidCutoff: 0.25,
+    showCtArtifact3D: true,
+    warpNudge: { cx: 0, cy: -13, cz: -6, dx: 0, dy: 0, dz: 0, sigma: 14 },
+    statusLog: "Upload native Pre-op MRI & Post-op CT (.nii/.nii.gz) or click 'Load Native DBS Demo' to test end-to-end.",
+    busy: false,
+    coregRes: null,
+    normRes: null,
+    leadRes: null,
+  };
 
   let leads = JSON.parse(JSON.stringify(model.get("leads") || CLINICAL_PRESETS["PD — STN (Bilateral)"].leads));
   leads.forEach(normalizeActiveContacts);
@@ -240,7 +280,7 @@ function render({ model, el }) {
   root.innerHTML = `
     <div class="fdbs-header">
       <div class="fdbs-brand">
-        <div class="fdbs-icon-wrap" title="FOCUS of Fixel · Dynamic Neural Activation">
+        <div class="fdbs-icon-wrap" title="Focus on Fixel · Dynamic Neural Activation">
           <svg class="fdbs-icon-svg" viewBox="0 0 34 34" fill="none" xmlns="http://www.w3.org/2000/svg">
             <path d="M10.5 25.5C6.8 24.5 4.8 21.1 5.3 17.2C5.6 14.5 7.2 12.6 8.2 10.6C9.5 8 12.6 6.2 16.5 6.2C20.9 6.2 24.4 8.2 26 11.4C28.4 13.1 29.3 16.4 28.4 19.6C27.5 22.8 24.8 25.2 21.6 25.6" stroke="#93c5fd" stroke-width="1.5" stroke-linecap="round" opacity="0.88"/>
             <line x1="23.5" y1="5.5" x2="17" y2="18" stroke="#f8fafc" stroke-width="2.1" stroke-linecap="round"/>
@@ -251,7 +291,7 @@ function render({ model, el }) {
           </svg>
         </div>
         <div>
-          <div class="fdbs-title">FOCUS of Fixel</div>
+          <div class="fdbs-title">Focus on Fixel</div>
           <div class="fdbs-subtitle">
             <span class="fdbs-math">N<sub>struct</sub> = ${meshesMeta.length}</span> · <span class="fdbs-math">N<sub>tracts</sub> = ${tractsMeta.length}</span> · Friedrich et al., <i>Neuron</i> (2027)
             <a class="fdbs-doi-link" href="https://doi.org/10.1016/j.neuron.2026.11.003" target="_blank" rel="noopener noreferrer">doi:10.1016/j.neuron.2026.11.003</a>
@@ -301,13 +341,14 @@ function render({ model, el }) {
             </button>
             <div class="fdbs-sidebar" id="fdbs-sidebar">
               <div class="fdbs-drawer-head">
-                <span>FOCUS of Fixel · Inspector</span>
+                <span>Focus on Fixel · Inspector</span>
                 <button class="fdbs-btn" id="fdbs-pin-drawer" style="padding:3px 10px;font-size:12px;">Pin</button>
               </div>
               <div class="fdbs-tabs">
-                <button class="fdbs-tab active" data-tab="localization">Localization</button>
-                <button class="fdbs-tab" data-tab="connectomics">Connectomics</button>
-                <button class="fdbs-tab" data-tab="atlas">Atlas (${meshesMeta.length})</button>
+                <button class="fdbs-tab" data-tab="patient">Patient</button>
+                <button class="fdbs-tab active" data-tab="localization">Leads</button>
+                <button class="fdbs-tab" data-tab="connectomics">Tracts</button>
+                <button class="fdbs-tab" data-tab="atlas">Atlas</button>
               </div>
               <div class="fdbs-tab-body" id="fdbs-tab-body"></div>
             </div>
@@ -378,7 +419,8 @@ function render({ model, el }) {
   const leadsGroup = new THREE.Group();
   const slices3DGroup = new THREE.Group();
   const fxGroup = new THREE.Group();
-  scene.add(brainGroup, atlasGroup, tractsGroup, leadsGroup, slices3DGroup, fxGroup);
+  const ctArtifactGroup = new THREE.Group();
+  scene.add(brainGroup, atlasGroup, tractsGroup, leadsGroup, slices3DGroup, fxGroup, ctArtifactGroup);
 
   // ---- Build Translucent Whole-Brain Surface ----
   let brainShellMesh = null;
@@ -616,9 +658,76 @@ function render({ model, el }) {
 
   function mriSample(ix, iy, iz) {
     if (ix < 0 || ix >= mriNx || iy < 0 || iy >= mriNy || iz < 0 || iz >= mriNz) return 0;
-    const raw = mriU8[(ix * mriNy + iy) * mriNz + iz];
+    const idx = (ix * mriNy + iy) * mriNz + iz;
+    let raw = mriU8[idx];
+    if (patient.sliceSource === "patient_mri" && patient.warpedMriU8) {
+      raw = patient.warpedMriU8[idx];
+    } else if (patient.sliceSource === "patient_ct" && patient.warpedCtU8) {
+      raw = patient.warpedCtU8[idx];
+    } else if (patient.sliceSource === "blend" && patient.warpedMriU8) {
+      const postVal = patient.warpedCtU8 ? patient.warpedCtU8[idx] : 0;
+      if (patient.postopModality === "ct") {
+        raw = postVal > 205 ? 255 : Math.round(patient.warpedMriU8[idx] * 0.72 + mriU8[idx] * 0.28);
+      } else {
+        raw = Math.round(patient.warpedMriU8[idx] * 0.5 + postVal * 0.5);
+      }
+    }
     const v = ((raw / 255 - 0.5) * mriContrast.contrast + 0.5) * mriContrast.brightness * 255;
     return v < 0 ? 0 : v > 255 ? 255 : v | 0;
+  }
+
+  function updateCtArtifactCloud(ptsFloat32) {
+    while (ctArtifactGroup.children.length > 0) {
+      const ch = ctArtifactGroup.children.pop();
+      if (ch.geometry) ch.geometry.dispose();
+      if (ch.material) ch.material.dispose();
+    }
+    if (!ptsFloat32 || ptsFloat32.length === 0) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(ptsFloat32, 3));
+    const mat = new THREE.PointsMaterial({
+      color: patient.postopModality === "ct" ? 0xfacc15 : 0x22d3ee,
+      size: 1.45,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+    });
+    const cloud = new THREE.Points(geo, mat);
+    cloud.visible = patient.showCtArtifact3D;
+    ctArtifactGroup.add(cloud);
+  }
+
+  function refreshPatientWarpedVolumes(refitLeads = false) {
+    if (patient.mriVol && mriMeta.shape) {
+      patient.warpedMriU8 = resampleToSubcortexGrid(patient.mriVol, patient.mniToNativeMriMat, mriMeta, patient.warpNudge, false);
+    }
+    if (patient.ctVol && mriMeta.shape) {
+      const mniToPost = mat4Mul(patient.mriToCtMat, patient.mniToNativeMriMat);
+      const isCT = patient.postopModality === "ct";
+      patient.warpedCtU8 = resampleToSubcortexGrid(patient.ctVol, mniToPost, mriMeta, patient.warpNudge, isCT);
+      if (refitLeads) {
+        const res = isCT
+          ? reconstructLeadsFromCT(patient.ctVol, mniToPost, patient.warpNudge, patient.huThreshold)
+          : reconstructLeadsFromPostopMRI(patient.ctVol, patient.mriVol, mniToPost, patient.mniToNativeMriMat, patient.warpNudge, patient.mriVoidCutoff);
+        patient.leadRes = res;
+        updateCtArtifactCloud(res.artifactPoints);
+        if (res.left && leads[0]) {
+          leads[0].enabled = true;
+          leads[0].tip = res.left.tip;
+          leads[0].ringDeg = res.left.ringDeg;
+          leads[0].arcDeg = res.left.arcDeg;
+        }
+        if (res.right && leads[1]) {
+          leads[1].enabled = true;
+          leads[1].tip = res.right.tip;
+          leads[1].ringDeg = res.right.ringDeg;
+          leads[1].arcDeg = res.right.arcDeg;
+        }
+        const c = getActiveLeadCentroid(leads[0]);
+        slicePos = { x: c[0], y: c[1], z: c[2] };
+      }
+    }
+    updateAll(true);
   }
 
   function mniToMriIdx(x, y, z) {
@@ -1090,6 +1199,226 @@ function render({ model, el }) {
   function renderSidebar() {
     tabBody.innerHTML = "";
 
+    if (activeTab === "patient") {
+      const hasWebGPU = typeof navigator !== "undefined" && !!navigator.gpu;
+      const upCard = document.createElement("div");
+      upCard.className = "fdbs-card";
+      upCard.innerHTML = `
+        <div class="fdbs-card-title">
+          <span>Native MRI / CT Pipeline</span>
+          <span class="fdbs-status-pill">${hasWebGPU ? "WebGPU Ready" : "WASM/JS Ready"}</span>
+        </div>
+        <div style="font-size:12.5px;color:var(--muted);">100% client-side in browser RAM — zero patient files ever leave your computer.</div>
+        <div class="fdbs-row" style="gap:6px;">
+          <button class="fdbs-btn active" id="p-demo-ct" style="flex:1;" ${patient.busy ? "disabled" : ""}>Demo: Post-op CT</button>
+          <button class="fdbs-btn" id="p-demo-mri" style="flex:1;" ${patient.busy ? "disabled" : ""}>Demo: Post-op MRI</button>
+        </div>
+        <div class="fdbs-file-box">
+          <label><b>1. Native Pre-op MRI</b> (.nii / .nii.gz): ${patient.mriVol ? `<span style="color:#4ade80;">${patient.mriVol.name}</span>` : "<i>none</i>"}</label>
+          <input type="file" id="p-mri-file" accept=".nii,.nii.gz,.gz"/>
+        </div>
+        <div class="fdbs-file-box">
+          <label><b>2. Native Post-op CT/MRI</b> (.nii / .nii.gz): ${patient.ctVol ? `<span style="color:#4ade80;">${patient.ctVol.name}</span>` : "<i>none</i>"}</label>
+          <input type="file" id="p-ct-file" accept=".nii,.nii.gz,.gz"/>
+        </div>
+        <div class="fdbs-file-box">
+          <label><b>Optional: SynthMorph FP16</b> (.onnx): ${patient.onnxModelName ? `<span style="color:#4ade80;">${patient.onnxModelName}</span>` : "<i>built-in engine</i>"}</label>
+          <input type="file" id="p-onnx-file" accept=".onnx"/>
+        </div>
+      `;
+      tabBody.appendChild(upCard);
+
+      const isCT = patient.postopModality === "ct";
+      const runCard = document.createElement("div");
+      runCard.className = "fdbs-card";
+      runCard.innerHTML = `
+        <div class="fdbs-card-title"><span>Co-Registration, Normalization &amp; Lead Fit</span></div>
+        <div class="fdbs-row">
+          <span>Post-op Type</span>
+          <select class="fdbs-select" id="p-post-mod" style="max-width:215px;">
+            <option value="ct" ${isCT ? "selected" : ""}>Post-op CT (Bright Metal &gt; HU)</option>
+            <option value="mri" ${!isCT ? "selected" : ""}>Post-op MRI (Dark Signal Void)</option>
+          </select>
+        </div>
+        <label class="fdbs-item-check"><input type="checkbox" id="p-bshift" ${patient.brainShiftPass ? "checked" : ""}/> Subcortical brain-shift rigid pass</label>
+        ${isCT
+          ? `<div class="fdbs-slider-row"><span>CT Metal HU</span><input type="range" id="p-hu" min="1000" max="3000" step="50" value="${patient.huThreshold}"/><span class="fdbs-val" id="p-hu-v">${patient.huThreshold}</span></div>`
+          : `<div class="fdbs-slider-row"><span>MRI Void</span><input type="range" id="p-void" min="0.08" max="0.50" step="0.02" value="${patient.mriVoidCutoff}"/><span class="fdbs-val" id="p-void-v">${patient.mriVoidCutoff.toFixed(2)}</span></div>`}
+        <div class="fdbs-row" style="gap:6px;">
+          <button class="fdbs-btn active" id="p-run-all" style="flex:1;" ${patient.busy || !patient.mriVol ? "disabled" : ""}>Run Full Pipeline</button>
+          <button class="fdbs-btn" id="p-fit-ct" ${patient.busy || !patient.ctVol ? "disabled" : ""}>Auto-Fit Leads</button>
+        </div>
+        <div class="fdbs-log" id="p-log">${patient.statusLog}</div>
+      `;
+      tabBody.appendChild(runCard);
+
+      const qcCard = document.createElement("div");
+      qcCard.className = "fdbs-card";
+      qcCard.innerHTML = `
+        <div class="fdbs-card-title"><span>Mini-WarpDrive &amp; Slice Overlay</span></div>
+        <div class="fdbs-row">
+          <span>Slice View</span>
+          <select class="fdbs-select" id="p-slice-src" style="max-width:210px;">
+            <option value="7t" ${patient.sliceSource === "7t" ? "selected" : ""}>7T Ex Vivo MNI Template</option>
+            <option value="patient_mri" ${patient.sliceSource === "patient_mri" ? "selected" : ""}>Warped Patient MRI</option>
+            <option value="patient_ct" ${patient.sliceSource === "patient_ct" ? "selected" : ""}>Warped Post-op CT / MRI</option>
+            <option value="blend" ${patient.sliceSource === "blend" ? "selected" : ""}>Pre-op + Post-op Blend</option>
+          </select>
+        </div>
+        <label class="fdbs-item-check"><input type="checkbox" id="p-show-ct3d" ${patient.showCtArtifact3D ? "checked" : ""}/> Show 3D Electrode Artifact Cloud</label>
+        <div class="fdbs-slider-row"><span class="fdbs-math">Δx (mm)</span><input type="range" id="w-dx" min="-5" max="5" step="0.2" value="${patient.warpNudge.dx}"/><span class="fdbs-val" id="wv-dx">${patient.warpNudge.dx.toFixed(1)}</span></div>
+        <div class="fdbs-slider-row"><span class="fdbs-math">Δy (mm)</span><input type="range" id="w-dy" min="-5" max="5" step="0.2" value="${patient.warpNudge.dy}"/><span class="fdbs-val" id="wv-dy">${patient.warpNudge.dy.toFixed(1)}</span></div>
+        <div class="fdbs-slider-row"><span class="fdbs-math">Δz (mm)</span><input type="range" id="w-dz" min="-5" max="5" step="0.2" value="${patient.warpNudge.dz}"/><span class="fdbs-val" id="wv-dz">${patient.warpNudge.dz.toFixed(1)}</span></div>
+        <div class="fdbs-slider-row"><span class="fdbs-math">σ<sub>warp</sub> (mm)</span><input type="range" id="w-sig" min="6" max="30" step="1" value="${patient.warpNudge.sigma}"/><span class="fdbs-val" id="wv-sig">${patient.warpNudge.sigma}</span></div>
+        <button class="fdbs-btn" id="w-reset">Reset Mini-WarpDrive</button>
+      `;
+      tabBody.appendChild(qcCard);
+
+      const setLog = (msg) => {
+        patient.statusLog = msg;
+        const lEl = runCard.querySelector("#p-log");
+        if (lEl) lEl.innerHTML = msg;
+      };
+
+      upCard.querySelector("#p-mri-file").addEventListener("change", async (e) => {
+        const f = e.target.files?.[0];
+        if (!f) return;
+        patient.busy = true; setLog(`Parsing ${f.name}...`);
+        try {
+          patient.mriVol = await parseNiftiFile(f);
+          setLog(`Loaded Pre-op MRI: <b>${patient.mriVol.name}</b> (${patient.mriVol.shape.join("×")}). Ready to run pipeline.`);
+        } catch (err) { setLog(`Error: ${err.message}`); }
+        patient.busy = false; renderSidebar();
+      });
+
+      upCard.querySelector("#p-ct-file").addEventListener("change", async (e) => {
+        const f = e.target.files?.[0];
+        if (!f) return;
+        patient.busy = true; setLog(`Parsing ${f.name}...`);
+        try {
+          patient.ctVol = await parseNiftiFile(f);
+          patient.postopModality = detectPostopModality(patient.ctVol);
+          setLog(`Loaded Post-op (${patient.postopModality.toUpperCase()}): <b>${patient.ctVol.name}</b> (${patient.ctVol.shape.join("×")}). Ready to run pipeline.`);
+        } catch (err) { setLog(`Error: ${err.message}`); }
+        patient.busy = false; renderSidebar();
+      });
+
+      upCard.querySelector("#p-onnx-file").addEventListener("change", async (e) => {
+        const f = e.target.files?.[0];
+        if (!f) return;
+        patient.onnxModelBuffer = await f.arrayBuffer();
+        patient.onnxModelName = f.name;
+        setLog(`Loaded ONNX model <b>${f.name}</b> (${(f.size / 1e6).toFixed(1)} MB) for WebGPU SynthMorph.`);
+        renderSidebar();
+      });
+
+      const loadDemo = async (mod) => {
+        if (!mniRefVol) { setLog("2mm MNI reference volume not loaded."); return; }
+        patient.busy = true; setLog(`Generating synthetic native Pre-op MRI + shifted Post-op ${mod.toUpperCase()} with bilateral STN electrodes...`);
+        await new Promise((r) => setTimeout(r, 20));
+        const demo = generateSyntheticNativeCase(mniRefVol, mod);
+        patient.mriVol = demo.mriVol;
+        patient.ctVol = demo.ctVol;
+        patient.postopModality = mod;
+        patient.busy = false;
+        setLog(`Synthetic native <b>Post-op ${mod.toUpperCase()}</b> case ready! Click <b>Run Full Pipeline</b> to co-register, normalize, and auto-fit leads.`);
+        renderSidebar();
+      };
+      upCard.querySelector("#p-demo-ct").addEventListener("click", () => loadDemo("ct"));
+      upCard.querySelector("#p-demo-mri").addEventListener("click", () => loadDemo("mri"));
+
+      runCard.querySelector("#p-post-mod").addEventListener("change", (e) => {
+        patient.postopModality = e.target.value;
+        renderSidebar();
+      });
+      runCard.querySelector("#p-bshift").addEventListener("change", (e) => { patient.brainShiftPass = e.target.checked; });
+      if (isCT) {
+        runCard.querySelector("#p-hu").addEventListener("input", (e) => {
+          patient.huThreshold = parseInt(e.target.value, 10);
+          runCard.querySelector("#p-hu-v").textContent = patient.huThreshold;
+        });
+      } else {
+        runCard.querySelector("#p-void").addEventListener("input", (e) => {
+          patient.mriVoidCutoff = parseFloat(e.target.value);
+          runCard.querySelector("#p-void-v").textContent = patient.mriVoidCutoff.toFixed(2);
+        });
+      }
+
+      runCard.querySelector("#p-run-all").addEventListener("click", async () => {
+        if (!patient.mriVol || !mniRefVol) return;
+        patient.busy = true; renderSidebar();
+        const lines = [];
+        try {
+          if (patient.ctVol) {
+            const cr = await coregisterCTtoMRI(patient.ctVol, patient.mriVol, patient.brainShiftPass, (m) => setLog(m), patient.postopModality);
+            patient.coregRes = cr;
+            patient.mriToCtMat = cr.mriToCtMat;
+            lines.push(`<b>1. Co-reg ${patient.postopModality.toUpperCase()}→MRI</b>: NMI ${cr.nmiBefore}→${cr.nmiAfter} (${cr.elapsedMs} ms)`);
+          }
+          const nr = await normalizeMRItoMNI(patient.mriVol, mniRefVol, { onnxModelBuffer: patient.onnxModelBuffer }, (m) => setLog(m));
+          patient.normRes = nr;
+          patient.mniToNativeMriMat = nr.mniToNativeMriMat;
+          lines.push(`<b>2. Norm MRI→MNI</b> (${nr.engine}): NMI ${nr.nmiBefore}→${nr.nmiAfter} (${nr.elapsedMs} ms)`);
+
+          patient.sliceSource = patient.ctVol ? "blend" : "patient_mri";
+          showSlices2D = true;
+          root.querySelector("#fdbs-toggle-2d").classList.add("active");
+          root.querySelector("#fdbs-slices-strip").classList.remove("hidden");
+          onResize();
+
+          setLog(`Resampling warped volumes & reconstructing ${patient.postopModality.toUpperCase()} electrodes...`);
+          await new Promise((r) => setTimeout(r, 15));
+          refreshPatientWarpedVolumes(true);
+
+          if (patient.leadRes) {
+            const L = patient.leadRes.left, R = patient.leadRes.right;
+            lines.push(`<b>3. ${patient.postopModality.toUpperCase()} Auto-Fit</b>: L=${L ? `(${L.tip.join(", ")})` : "none"}, R=${R ? `(${R.tip.join(", ")})` : "none"}`);
+          }
+          patient.statusLog = lines.join("<br/>");
+        } catch (err) {
+          patient.statusLog = `Pipeline error: ${err.message}`;
+        }
+        patient.busy = false;
+        renderSidebar();
+      });
+
+      runCard.querySelector("#p-fit-ct").addEventListener("click", () => {
+        if (!patient.ctVol) return;
+        refreshPatientWarpedVolumes(true);
+        const L = patient.leadRes?.left, R = patient.leadRes?.right;
+        const crit = patient.postopModality === "ct" ? `>${patient.huThreshold} HU` : `void<${patient.mriVoidCutoff.toFixed(2)}`;
+        setLog(`${patient.postopModality.toUpperCase()} Auto-Fit (${crit}): Left=${L ? `(${L.tip.join(", ")})` : "none"}, Right=${R ? `(${R.tip.join(", ")})` : "none"}`);
+      });
+
+      qcCard.querySelector("#p-slice-src").addEventListener("change", (e) => {
+        patient.sliceSource = e.target.value;
+        updateMRISlices();
+      });
+      qcCard.querySelector("#p-show-ct3d").addEventListener("change", (e) => {
+        patient.showCtArtifact3D = e.target.checked;
+        ctArtifactGroup.children.forEach((c) => { c.visible = patient.showCtArtifact3D; });
+      });
+
+      const bindWarp = (id, vid, key) => {
+        qcCard.querySelector(id).addEventListener("input", (e) => {
+          const val = parseFloat(e.target.value);
+          patient.warpNudge[key] = val;
+          qcCard.querySelector(vid).textContent = key === "sigma" ? `${val}` : val.toFixed(1);
+          refreshPatientWarpedVolumes(false);
+        });
+      };
+      bindWarp("#w-dx", "#wv-dx", "dx");
+      bindWarp("#w-dy", "#wv-dy", "dy");
+      bindWarp("#w-dz", "#wv-dz", "dz");
+      bindWarp("#w-sig", "#wv-sig", "sigma");
+      qcCard.querySelector("#w-reset").addEventListener("click", () => {
+        patient.warpNudge = { cx: 0, cy: -13, cz: -6, dx: 0, dy: 0, dz: 0, sigma: 14 };
+        refreshPatientWarpedVolumes(false);
+        renderSidebar();
+      });
+      return;
+    }
+
     if (activeTab === "localization") {
       const lead = leads[activeLeadIdx];
       const activeSet = new Set(normalizeActiveContacts(lead));
@@ -1459,7 +1788,7 @@ function render({ model, el }) {
     const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "FOCUS_of_Fixel_Atlas.svg";
+    a.download = "Focus_on_Fixel_Atlas.svg";
     a.click();
     URL.revokeObjectURL(a.href);
   }
@@ -1492,7 +1821,7 @@ function render({ model, el }) {
       doc.setTextColor(255, 255, 255);
       doc.setFont("times", "bold");
       doc.setFontSize(18);
-      doc.text("FOCUS of Fixel", 14, 12);
+      doc.text("Focus on Fixel", 14, 12);
       doc.setFont("times", "italic");
       doc.setFontSize(10);
       doc.text("Subcortical Localization & Connectomics  |  Friedrich et al., Neuron (2027)  |  doi:10.1016/j.neuron.2026.11.003", 14, 19);
@@ -1558,7 +1887,7 @@ function render({ model, el }) {
       doc.setTextColor(255, 255, 255);
       doc.setFont("times", "bold");
       doc.setFontSize(11);
-      doc.text("FOCUS of Fixel — Quantitative Localization & Connectomics", 14, 8);
+      doc.text("Focus on Fixel — Quantitative Localization & Connectomics", 14, 8);
 
       let y2 = 22;
       doc.setTextColor(0, 33, 165);
@@ -1613,7 +1942,7 @@ function render({ model, el }) {
         y2 += 5.2;
       }
 
-      doc.save("FOCUS_of_Fixel_Report.pdf");
+      doc.save("Focus_on_Fixel_Report.pdf");
     } catch (err) {
       console.error("PDF export failed:", err);
       alert("PDF export failed: " + err.message);
@@ -1890,7 +2219,7 @@ function render({ model, el }) {
 
   root.querySelector("#fdbs-export-json").addEventListener("click", () => {
     const payload = {
-      app: "FOCUS of Fixel",
+      app: "Focus on Fixel",
       atlas: "FOCUS Atlas (Friedrich et al., Neuron 2027)",
       doi: "https://doi.org/10.1016/j.neuron.2026.11.003",
       preset: presetSel.value,
@@ -1901,7 +2230,7 @@ function render({ model, el }) {
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "FOCUS_of_Fixel_Report.json";
+    a.download = "Focus_on_Fixel_Report.json";
     a.click();
     URL.revokeObjectURL(a.href);
   });
@@ -1962,7 +2291,7 @@ function render({ model, el }) {
   updateAll(true);
   renderSidebar();
   rafId = requestAnimationFrame(animate);
-  console.log(`[FOCUS of Fixel] Ready in ${(performance.now() - tStart).toFixed(0)} ms`);
+  console.log(`[Focus on Fixel] Ready in ${(performance.now() - tStart).toFixed(0)} ms`);
 
   return () => {
     cancelAnimationFrame(rafId);

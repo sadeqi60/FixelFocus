@@ -1,6 +1,6 @@
 @import url("https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;800&family=Source+Sans+3:ital,wght@0,400;0,600;0,700;1,400&family=STIX+Two+Text:ital,wght@0,500;0,700;1,500;1,700&display=swap");
 
-/* FOCUS of Fixel — Nature Editorial Typography + University of Florida Frosted-Glass Theme */
+/* Focus on Fixel — Nature Editorial Typography + University of Florida Frosted-Glass Theme */
 .fdbs-root {
   --uf-blue: #0021A5;
   --uf-blue-rich: #0b33b5;
@@ -607,15 +607,15 @@
 
 .fdbs-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   border-bottom: 1px solid var(--border);
   background: var(--panel-alt);
 }
 
 .fdbs-tab {
-  padding: 11px 6px;
+  padding: 10px 4px;
   text-align: center;
-  font-size: 14.5px;
+  font-size: 13.5px;
   font-weight: 700;
   color: var(--muted);
   cursor: pointer;
@@ -805,4 +805,50 @@
   height: 10px;
   border-radius: 50%;
   flex-shrink: 0;
+}
+
+/* Patient Native-to-MNI Pipeline UI */
+.fdbs-file-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1.2px dashed var(--border);
+  border-radius: 9px;
+  background: rgba(0, 33, 165, 0.08);
+  font-size: 13px;
+}
+
+.fdbs-file-box input[type="file"] {
+  font-size: 12px;
+  color: var(--muted);
+  width: 100%;
+}
+
+.fdbs-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+  border: 1px solid rgba(59, 130, 246, 0.32);
+}
+
+.fdbs-root[data-theme="light"] .fdbs-status-pill {
+  background: rgba(0, 33, 165, 0.08);
+  color: #0021A5;
+}
+
+.fdbs-log {
+  font-size: 12.5px;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  line-height: 1.4;
 }
