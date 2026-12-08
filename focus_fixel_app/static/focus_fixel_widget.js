@@ -1233,11 +1233,11 @@ function render({ model, el }) {
       runCard.className = "fdbs-card";
       runCard.innerHTML = `
         <div class="fdbs-card-title"><span>Co-Registration, Normalization &amp; Lead Fit</span></div>
-        <div class="fdbs-row">
-          <span>Post-op Type</span>
-          <select class="fdbs-select" id="p-post-mod" style="max-width:215px;">
-            <option value="ct" ${isCT ? "selected" : ""}>Post-op CT (Bright Metal &gt; HU)</option>
-            <option value="mri" ${!isCT ? "selected" : ""}>Post-op MRI (Dark Signal Void)</option>
+        <div class="fdbs-row" style="flex-wrap:nowrap;">
+          <span style="white-space:nowrap;flex-shrink:0;">Post-op Type</span>
+          <select class="fdbs-select" id="p-post-mod" style="flex:1;min-width:0;max-width:245px;padding:5px 10px;font-size:13px;">
+            <option value="ct" ${isCT ? "selected" : ""}>Post-op CT (Bright &gt; HU)</option>
+            <option value="mri" ${!isCT ? "selected" : ""}>Post-op MRI (Dark Void)</option>
           </select>
         </div>
         <label class="fdbs-item-check"><input type="checkbox" id="p-bshift" ${patient.brainShiftPass ? "checked" : ""}/> Subcortical brain-shift rigid pass</label>
