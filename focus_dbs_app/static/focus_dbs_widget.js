@@ -262,6 +262,7 @@ function render({ model, el }) {
         <select class="fdbs-select" id="fdbs-preset"></select>
         <button class="fdbs-btn" id="fdbs-toggle-2d" title="Toggle 2D Tri-Planar 7T Ex Vivo MRI">7T Slices</button>
         <button class="fdbs-btn active" id="fdbs-toggle-fx" title="Toggle Dynamic Neural Signal Effects">Signal FX</button>
+        <button class="fdbs-btn" id="fdbs-export-svg" title="Export Clean Atlas-Only SVG (No Statistics or Text)">Export SVG</button>
         <button class="fdbs-btn" id="fdbs-export-pdf" title="Export Publication PDF with 3D & 7T MRI Images">Export PDF</button>
         <button class="fdbs-btn" id="fdbs-export-json" title="Export JSON Localization Report">Export JSON</button>
         <button class="fdbs-btn" id="fdbs-theme" title="Toggle University of Florida Dark / Light Theme">☀ / ☾</button>
@@ -1392,6 +1393,77 @@ function render({ model, el }) {
     }
   }
 
+  // ---- Clean Atlas-Only SVG Export (No Statistics, No HUD, No Facts) ----
+  function exportAtlasSVG() {
+    const w = renderer.domElement.clientWidth || renderer.domElement.width || 1280;
+    const h = renderer.domElement.clientHeight || renderer.domElement.height || 720;
+
+    // 1. Render shaded 3D atlas nuclei, brain shell, leads & VTA with transparent background (hide tracts for crisp vector layer)
+    const prevTractsVis = tractsGroup.visible;
+    const prevFxVis = fxGroup.visible;
+    tractsGroup.visible = false;
+    fxGroup.visible = false;
+    renderer.setClearColor(0x000000, 0);
+    renderer.render(scene, camera);
+    const atlasPng = renderer.domElement.toDataURL("image/png");
+    tractsGroup.visible = prevTractsVis;
+    fxGroup.visible = prevFxVis;
+    renderer.render(scene, camera);
+
+    // 2. Project visible connectome streamlines into true editable SVG vector <path> elements
+    const tmpV = new THREE.Vector3();
+    const tractLayers = [];
+    for (const te of tractEntries) {
+      if (!te.lines.visible) continue;
+      const t = te.meta;
+      const nPts = t.nPts;
+      const raw = te.raw;
+      const lineIndices = tractsMode === "activated"
+        ? te.activatedLineIndices
+        : Array.from({ length: t.nLines }, (_, i) => i);
+      if (lineIndices.length === 0) continue;
+
+      const paths = [];
+      for (const l of lineIndices) {
+        const baseOff = l * nPts * 3;
+        let d = "";
+        for (let p = 0; p < nPts; p++) {
+          tmpV.set(raw[baseOff + p * 3], raw[baseOff + p * 3 + 1], raw[baseOff + p * 3 + 2]).project(camera);
+          if (tmpV.z < -1 || tmpV.z > 1) continue;
+          const sx = ((tmpV.x * 0.5 + 0.5) * w).toFixed(1);
+          const sy = ((-tmpV.y * 0.5 + 0.5) * h).toFixed(1);
+          d += (d === "" ? `M${sx},${sy}` : `L${sx},${sy}`);
+        }
+        if (d) paths.push(`<path d="${d}" />`);
+      }
+      if (paths.length > 0) {
+        const safeId = t.id.replace(/[^a-zA-Z0-9_-]/g, "_");
+        tractLayers.push(
+          `  <g id="tract_${safeId}" fill="none" stroke="${t.color}" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.82">\n    ${paths.join("\n    ")}\n  </g>`
+        );
+      }
+    }
+
+    const svg = [
+      `<?xml version="1.0" encoding="UTF-8"?>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">`,
+      `  <g id="focus-atlas-3d">`,
+      `    <image x="0" y="0" width="${w}" height="${h}" href="${atlasPng}" />`,
+      `  </g>`,
+      `  <g id="focus-connectome-vectors">`,
+      ...tractLayers,
+      `  </g>`,
+      `</svg>`,
+    ].join("\n");
+
+    const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "FOCUS_of_Fixel_Atlas.svg";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
   // ---- Publication-Grade PDF Export (3D Snapshot + 7T MRI Slices + Tables) ----
   async function exportPDFReport() {
     const btn = root.querySelector("#fdbs-export-pdf");
@@ -1813,6 +1885,7 @@ function render({ model, el }) {
     }
   });
 
+  root.querySelector("#fdbs-export-svg").addEventListener("click", exportAtlasSVG);
   root.querySelector("#fdbs-export-pdf").addEventListener("click", exportPDFReport);
 
   root.querySelector("#fdbs-export-json").addEventListener("click", () => {
