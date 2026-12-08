@@ -1717,13 +1717,18 @@ function render({ model, el }) {
     pinBtn.textContent = "Unpin";
     pinBtn.classList.add("active");
   });
-  pinBtn.addEventListener("click", (e) => {
+  const togglePin = (e) => {
     e.stopPropagation();
     clearTimeout(drawerCloseTimer);
     drawerPinned = !drawerPinned;
     drawerWrap.classList.toggle("open", drawerPinned);
     pinBtn.textContent = drawerPinned ? "Unpin" : "Pin";
     pinBtn.classList.toggle("active", drawerPinned);
+  };
+  pinBtn.addEventListener("click", togglePin);
+  root.querySelector(".fdbs-drawer-head").addEventListener("click", (e) => {
+    if (e.target === pinBtn) return;
+    togglePin(e);
   });
 
   hudDock.addEventListener("mouseenter", () => {
