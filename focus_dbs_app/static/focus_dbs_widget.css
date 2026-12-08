@@ -558,6 +558,11 @@
   overflow: hidden;
 }
 
+.fdbs-drawer-wrap.open {
+  pointer-events: auto;
+  width: 420px;
+}
+
 .fdbs-drawer-wrap.open .fdbs-sidebar {
   transform: translateX(0);
   opacity: 1;

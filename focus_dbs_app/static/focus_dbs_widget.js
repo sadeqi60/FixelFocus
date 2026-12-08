@@ -1688,24 +1688,38 @@ function render({ model, el }) {
   renderer.domElement.addEventListener("pointerleave", () => { tooltip.style.display = "none"; });
 
   // ---- Rock-Solid Floating Pill Drawers & Toolbar Events ----
+  const sidebarEl = root.querySelector("#fdbs-sidebar");
+  let drawerCloseTimer = null;
+  let hudCloseTimer = null;
+
   drawerWrap.addEventListener("pointerdown", (e) => e.stopPropagation());
   hudDock.addEventListener("pointerdown", (e) => e.stopPropagation());
 
   drawerWrap.addEventListener("mouseenter", () => {
+    clearTimeout(drawerCloseTimer);
     drawerWrap.classList.add("open");
   });
   drawerWrap.addEventListener("mouseleave", () => {
-    if (!drawerPinned) drawerWrap.classList.remove("open");
+    if (drawerPinned) return;
+    clearTimeout(drawerCloseTimer);
+    drawerCloseTimer = setTimeout(() => {
+      if (drawerPinned) return;
+      const ae = document.activeElement;
+      if (ae && sidebarEl.contains(ae) && (ae.tagName === "SELECT" || ae.tagName === "INPUT")) return;
+      drawerWrap.classList.remove("open");
+    }, 240);
   });
   root.querySelector("#fdbs-drawer-launcher").addEventListener("click", (e) => {
     e.stopPropagation();
-    drawerPinned = !drawerPinned;
-    drawerWrap.classList.toggle("open", drawerPinned);
-    pinBtn.textContent = drawerPinned ? "Unpin" : "Pin";
-    pinBtn.classList.toggle("active", drawerPinned);
+    clearTimeout(drawerCloseTimer);
+    drawerPinned = true;
+    drawerWrap.classList.add("open");
+    pinBtn.textContent = "Unpin";
+    pinBtn.classList.add("active");
   });
   pinBtn.addEventListener("click", (e) => {
     e.stopPropagation();
+    clearTimeout(drawerCloseTimer);
     drawerPinned = !drawerPinned;
     drawerWrap.classList.toggle("open", drawerPinned);
     pinBtn.textContent = drawerPinned ? "Unpin" : "Pin";
@@ -1713,13 +1727,19 @@ function render({ model, el }) {
   });
 
   hudDock.addEventListener("mouseenter", () => {
+    clearTimeout(hudCloseTimer);
     hudDock.classList.add("open");
   });
   hudDock.addEventListener("mouseleave", () => {
-    if (!hudPinned) hudDock.classList.remove("open");
+    if (hudPinned) return;
+    clearTimeout(hudCloseTimer);
+    hudCloseTimer = setTimeout(() => {
+      if (!hudPinned) hudDock.classList.remove("open");
+    }, 180);
   });
   root.querySelector("#fdbs-hud-trigger").addEventListener("click", (e) => {
     e.stopPropagation();
+    clearTimeout(hudCloseTimer);
     hudPinned = !hudPinned;
     hudDock.classList.toggle("open", hudPinned);
   });
