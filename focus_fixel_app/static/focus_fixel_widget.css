@@ -301,6 +301,28 @@
   transition: all 0.15s ease;
 }
 
+.fdbs-select {
+  background: rgba(8, 22, 56, 0.88);
+  color: #f8fafc;
+  color-scheme: dark;
+}
+
+.fdbs-select option {
+  background: #0a193c;
+  color: #f8fafc;
+}
+
+.fdbs-root[data-theme="light"] .fdbs-select {
+  background: rgba(255, 255, 255, 0.94);
+  color: #081536;
+  color-scheme: light;
+}
+
+.fdbs-root[data-theme="light"] .fdbs-select option {
+  background: #ffffff;
+  color: #081536;
+}
+
 .fdbs-btn:hover,
 .fdbs-select:hover {
   border-color: var(--uf-orange);
