@@ -624,20 +624,30 @@ function render({ model, el }) {
     `;
     annLayer.appendChild(card);
 
-    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    line.setAttribute("fill", "none");
     line.setAttribute("stroke", ann.color);
-    line.setAttribute("stroke-width", "1.6");
-    line.setAttribute("stroke-dasharray", "4 2.5");
+    line.setAttribute("stroke-width", "1.9");
+    line.setAttribute("stroke-linecap", "round");
+    line.setAttribute("opacity", "0.92");
     annSvg.appendChild(line);
 
+    const ring = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    ring.setAttribute("r", "7");
+    ring.setAttribute("fill", "none");
+    ring.setAttribute("stroke", ann.color);
+    ring.setAttribute("stroke-width", "1.4");
+    ring.setAttribute("opacity", "0.55");
+    annSvg.appendChild(ring);
+
     const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    dot.setAttribute("r", "4");
+    dot.setAttribute("r", "3.8");
     dot.setAttribute("fill", ann.color);
     dot.setAttribute("stroke", "#ffffff");
-    dot.setAttribute("stroke-width", "1.2");
+    dot.setAttribute("stroke-width", "1.4");
     annSvg.appendChild(dot);
 
-    annNodes.set(id, { card, line, dot });
+    annNodes.set(id, { card, line, dot, ring });
 
     const txtEl = card.querySelector(".fdbs-ann-text");
     txtEl.addEventListener("input", () => { ann.text = txtEl.textContent || ""; });
@@ -682,6 +692,7 @@ function render({ model, el }) {
       node.card.remove();
       node.line.remove();
       node.dot.remove();
+      if (node.ring) node.ring.remove();
       annNodes.delete(id);
     }
     annotations = annotations.filter((a) => a.id !== id);
@@ -704,19 +715,28 @@ function render({ model, el }) {
       node.card.style.display = visible ? "block" : "none";
       node.line.style.display = visible ? "block" : "none";
       node.dot.style.display = visible ? "block" : "none";
+      if (node.ring) node.ring.style.display = visible ? "block" : "none";
       if (!visible) continue;
       const ax = (_annV.x * 0.5 + 0.5) * w;
       const ay = (-_annV.y * 0.5 + 0.5) * h;
-      const cx = Math.max(8, Math.min(w - 140, ax + ann.ox));
-      const cy = Math.max(76, Math.min(h - 46, ay + ann.oy));
+      const cardW = node.card.offsetWidth || 170;
+      const cardH = node.card.offsetHeight || 44;
+      const cx = Math.max(8, Math.min(w - cardW - 8, ax + ann.ox));
+      const cy = Math.max(76, Math.min(h - cardH - 8, ay + ann.oy));
       node.card.style.left = `${cx}px`;
       node.card.style.top = `${cy}px`;
       node.dot.setAttribute("cx", ax.toFixed(1));
       node.dot.setAttribute("cy", ay.toFixed(1));
-      node.line.setAttribute("x1", ax.toFixed(1));
-      node.line.setAttribute("y1", ay.toFixed(1));
-      node.line.setAttribute("x2", (cx + 14).toFixed(1));
-      node.line.setAttribute("y2", (cy + 14).toFixed(1));
+      if (node.ring) {
+        node.ring.setAttribute("cx", ax.toFixed(1));
+        node.ring.setAttribute("cy", ay.toFixed(1));
+      }
+      // Attach curved Bezier connector cleanly to nearest side of the annotation card
+      const attachRight = ax > cx + cardW * 0.5;
+      const ex = attachRight ? cx + cardW : cx;
+      const ey = cy + cardH * 0.5;
+      const midX = (ax + ex) * 0.5;
+      node.line.setAttribute("d", `M ${ax.toFixed(1)} ${ay.toFixed(1)} C ${midX.toFixed(1)} ${ay.toFixed(1)}, ${midX.toFixed(1)} ${ey.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`);
     }
   }
 
@@ -2435,11 +2455,12 @@ function render({ model, el }) {
       tooltip.style.top = `${e.clientY - rect.top + 12}px`;
       tooltip.innerHTML = `
         <div style="font-weight:700;color:${s.color};">${s.code} (${s.hemi})</div>
-        <div style="font-size:11.5px;">${s.name}</div>
-        <div style="font-size:10.5px;color:#9db4d8;margin-top:2px;">
+        <div style="font-size:12px;">${s.name}</div>
+        <div style="font-size:11px;color:#9db4d8;margin-top:2px;">
           ${s.zone} · <span class="fdbs-math">V = ${s.volumeMm3}</span> mm<sup>3</sup><br/>
           <span class="fdbs-math"><b>c</b> = (${s.centroid.join(", ")})</span> mm
         </div>
+        <div style="font-size:11px;color:#ffb199;margin-top:3px;">Click ROI to pin annotation</div>
       `;
     } else {
       tooltip.style.display = "none";
@@ -2506,6 +2527,19 @@ function render({ model, el }) {
           attachGizmoToLead(activeLeadIdx, gizmoMode);
         }
         renderSidebar();
+      } else {
+        // Direct click on any visible FOCUS ROI/nucleus pins a permanent glassy annotation!
+        const visMeshes = meshList.filter((m) => m.visible);
+        const hits = raycaster.intersectObjects(visMeshes, false);
+        if (hits.length > 0) {
+          const s = hits[0].object.userData.struct;
+          const pt = hits[0].point;
+          addAnnotation({
+            pos3D: [pt.x, pt.y, pt.z],
+            color: s.color,
+            text: `${s.code} (${s.hemi}) — ${s.name}`,
+          });
+        }
       }
     }
   });
