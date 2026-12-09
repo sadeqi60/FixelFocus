@@ -315,7 +315,7 @@ function render({ model, el }) {
         </div>
       </div>
       <div class="fdbs-toolbar">
-        <select class="fdbs-select" id="fdbs-preset"></select>
+        <div id="fdbs-preset-host"></div>
         <button class="fdbs-btn" id="fdbs-toggle-2d" title="Toggle 2D Tri-Planar 7T Ex Vivo MRI">7T Slices</button>
         <button class="fdbs-btn active" id="fdbs-toggle-fx" title="Toggle Dynamic Neural Signal Effects">Signal FX</button>
         <div class="fdbs-export-wrap" id="fdbs-export-wrap">
@@ -405,18 +405,89 @@ function render({ model, el }) {
   const tooltip = root.querySelector("#fdbs-tooltip");
   const statsEl = root.querySelector("#fdbs-stats");
   const tabBody = root.querySelector("#fdbs-tab-body");
-  const presetSel = root.querySelector("#fdbs-preset");
   const drawerWrap = root.querySelector("#fdbs-drawer-wrap");
   const pinBtn = root.querySelector("#fdbs-pin-drawer");
   const hudDock = root.querySelector("#fdbs-hud-dock");
 
-  Object.keys(CLINICAL_PRESETS).forEach((name) => {
-    const opt = document.createElement("option");
-    opt.value = name;
-    opt.textContent = name;
-    if (name === model.get("selected_preset")) opt.selected = true;
-    presetSel.appendChild(opt);
+  // ---- Reusable Glassy Dropdown (matches Export menu style everywhere) ----
+  const allGlassyMenus = new Set();
+  function closeAllGlassyMenus(exceptWrap = null) {
+    for (const w of allGlassyMenus) {
+      if (w !== exceptWrap) w.classList.remove("open");
+    }
+  }
+  document.addEventListener("click", () => closeAllGlassyMenus());
+
+  function createGlassySelect({ options, value, width = "auto", alignLeft = false, onChange }) {
+    const wrap = document.createElement("div");
+    wrap.className = "fdbs-export-wrap";
+    if (width !== "auto") wrap.style.width = width;
+
+    const curOpt = options.find((o) => o.value === value) || options[0];
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "fdbs-btn fdbs-gs-trigger";
+    btn.style.width = width !== "auto" ? "100%" : "auto";
+    btn.innerHTML = `<span class="fdbs-gs-label">${curOpt ? curOpt.label : ""}</span><span style="flex-shrink:0;">▾</span>`;
+
+    const menu = document.createElement("div");
+    menu.className = "fdbs-export-menu";
+    if (alignLeft) { menu.style.left = "0"; menu.style.right = "auto"; }
+
+    let currentValue = curOpt ? curOpt.value : "";
+
+    const renderItems = () => {
+      menu.innerHTML = "";
+      for (const opt of options) {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = `fdbs-export-item ${opt.value === currentValue ? "selected" : ""}`;
+        item.innerHTML = `<span>${opt.label}</span>${opt.value === currentValue ? '<span class="fdbs-export-tag">✓</span>' : ""}`;
+        item.addEventListener("click", (e) => {
+          e.stopPropagation();
+          currentValue = opt.value;
+          btn.querySelector(".fdbs-gs-label").textContent = opt.label;
+          wrap.classList.remove("open");
+          renderItems();
+          onChange(opt.value);
+        });
+        menu.appendChild(item);
+      }
+    };
+    renderItems();
+
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !wrap.classList.contains("open");
+      closeAllGlassyMenus(wrap);
+      wrap.classList.toggle("open", willOpen);
+    });
+
+    wrap.appendChild(btn);
+    wrap.appendChild(menu);
+    allGlassyMenus.add(wrap);
+
+    return {
+      el: wrap,
+      get value() { return currentValue; },
+      set value(v) {
+        const found = options.find((o) => o.value === v);
+        if (!found) return;
+        currentValue = found.value;
+        btn.querySelector(".fdbs-gs-label").textContent = found.label;
+        renderItems();
+      },
+    };
+  }
+
+  let selectedPresetName = model.get("selected_preset") || "PD — STN (Bilateral)";
+  const presetSel = createGlassySelect({
+    options: Object.keys(CLINICAL_PRESETS).map((name) => ({ value: name, label: name })),
+    value: selectedPresetName,
+    alignLeft: true,
+    onChange: (val) => applyClinicalPreset(val),
   });
+  root.querySelector("#fdbs-preset-host").appendChild(presetSel.el);
 
   // ---- Three.js Scene (preserveDrawingBuffer: true for crisp PDF screenshots!) ----
   const scene = new THREE.Scene();
@@ -1481,10 +1552,7 @@ function render({ model, el }) {
         <div class="fdbs-card-title"><span>Co-Registration, Normalization &amp; Lead Fit</span></div>
         <div class="fdbs-row" style="flex-wrap:nowrap;">
           <span style="white-space:nowrap;flex-shrink:0;">Post-op Type</span>
-          <select class="fdbs-select" id="p-post-mod" style="flex:1;min-width:0;max-width:245px;padding:5px 10px;font-size:13px;">
-            <option value="ct" ${isCT ? "selected" : ""}>Post-op CT (Bright &gt; HU)</option>
-            <option value="mri" ${!isCT ? "selected" : ""}>Post-op MRI (Dark Void)</option>
-          </select>
+          <div id="p-post-mod-host" style="flex:1;min-width:0;max-width:240px;"></div>
         </div>
         <label class="fdbs-item-check"><input type="checkbox" id="p-bshift" ${patient.brainShiftPass ? "checked" : ""}/> Subcortical brain-shift rigid pass</label>
         ${isCT
@@ -1502,14 +1570,9 @@ function render({ model, el }) {
       qcCard.className = "fdbs-card";
       qcCard.innerHTML = `
         <div class="fdbs-card-title"><span>Mini-WarpDrive &amp; Slice Overlay</span></div>
-        <div class="fdbs-row">
-          <span>Slice View</span>
-          <select class="fdbs-select" id="p-slice-src" style="max-width:210px;">
-            <option value="7t" ${patient.sliceSource === "7t" ? "selected" : ""}>7T Ex Vivo MNI Template</option>
-            <option value="patient_mri" ${patient.sliceSource === "patient_mri" ? "selected" : ""}>Warped Patient MRI</option>
-            <option value="patient_ct" ${patient.sliceSource === "patient_ct" ? "selected" : ""}>Warped Post-op CT / MRI</option>
-            <option value="blend" ${patient.sliceSource === "blend" ? "selected" : ""}>Pre-op + Post-op Blend</option>
-          </select>
+        <div class="fdbs-row" style="flex-wrap:nowrap;">
+          <span style="white-space:nowrap;flex-shrink:0;">Slice View</span>
+          <div id="p-slice-src-host" style="flex:1;min-width:0;max-width:235px;"></div>
         </div>
         <label class="fdbs-item-check"><input type="checkbox" id="p-show-ct3d" ${patient.showCtArtifact3D ? "checked" : ""}/> Show 3D Electrode Artifact Cloud</label>
         <div class="fdbs-slider-row"><span class="fdbs-math">Δx (mm)</span><input type="range" id="w-dx" min="-5" max="5" step="0.2" value="${patient.warpNudge.dx}"/><span class="fdbs-val" id="wv-dx">${patient.warpNudge.dx.toFixed(1)}</span></div>
@@ -1573,10 +1636,19 @@ function render({ model, el }) {
       upCard.querySelector("#p-demo-ct").addEventListener("click", () => loadDemo("ct"));
       upCard.querySelector("#p-demo-mri").addEventListener("click", () => loadDemo("mri"));
 
-      runCard.querySelector("#p-post-mod").addEventListener("change", (e) => {
-        patient.postopModality = e.target.value;
-        renderSidebar();
+      const postModSel = createGlassySelect({
+        options: [
+          { value: "ct", label: "Post-op CT (Bright > HU)" },
+          { value: "mri", label: "Post-op MRI (Dark Void)" },
+        ],
+        value: patient.postopModality,
+        width: "100%",
+        onChange: (val) => {
+          patient.postopModality = val;
+          renderSidebar();
+        },
       });
+      runCard.querySelector("#p-post-mod-host").appendChild(postModSel.el);
       runCard.querySelector("#p-bshift").addEventListener("change", (e) => { patient.brainShiftPass = e.target.checked; });
       if (isCT) {
         runCard.querySelector("#p-hu").addEventListener("input", (e) => {
@@ -1636,10 +1708,21 @@ function render({ model, el }) {
         setLog(`${patient.postopModality.toUpperCase()} Auto-Fit (${crit}): Left=${L ? `(${L.tip.join(", ")})` : "none"}, Right=${R ? `(${R.tip.join(", ")})` : "none"}`);
       });
 
-      qcCard.querySelector("#p-slice-src").addEventListener("change", (e) => {
-        patient.sliceSource = e.target.value;
-        updateMRISlices();
+      const sliceSrcSel = createGlassySelect({
+        options: [
+          { value: "7t", label: "7T Ex Vivo MNI Template" },
+          { value: "patient_mri", label: "Warped Patient MRI" },
+          { value: "patient_ct", label: "Warped Post-op CT / MRI" },
+          { value: "blend", label: "Pre-op + Post-op Blend" },
+        ],
+        value: patient.sliceSource,
+        width: "100%",
+        onChange: (val) => {
+          patient.sliceSource = val;
+          updateMRISlices();
+        },
       });
+      qcCard.querySelector("#p-slice-src-host").appendChild(sliceSrcSel.el);
       qcCard.querySelector("#p-show-ct3d").addEventListener("change", (e) => {
         patient.showCtArtifact3D = e.target.checked;
         ctArtifactGroup.children.forEach((c) => { c.visible = patient.showCtArtifact3D; });
@@ -1703,11 +1786,9 @@ function render({ model, el }) {
             ${leads.map((l, i) => `<button class="fdbs-btn ${i === activeLeadIdx ? "active" : ""}" data-lidx="${i}" style="flex:1;">${l.label}</button>`).join("")}
           </div>
         </div>
-        <div class="fdbs-row">
-          <span>Model</span>
-          <select class="fdbs-select" id="fdbs-lead-model" style="max-width:220px;">
-            ${Object.keys(LEAD_MODELS).map((m) => `<option value="${m}" ${m === lead.model ? "selected" : ""}>${m}</option>`).join("")}
-          </select>
+        <div class="fdbs-row" style="flex-wrap:nowrap;">
+          <span style="white-space:nowrap;flex-shrink:0;">Model</span>
+          <div id="fdbs-lead-model-host" style="flex:1;min-width:0;max-width:265px;"></div>
         </div>
         <div style="font-size:11.5px;color:var(--muted);">
           Multi-Select Contacts / Segments (or click directly on 3D lead):<br/>
@@ -1765,12 +1846,18 @@ function render({ model, el }) {
         updateAll(true);
         fillOverlapList();
       });
-      ctrlCard.querySelector("#fdbs-lead-model").addEventListener("change", (e) => {
-        lead.model = e.target.value;
-        normalizeActiveContacts(lead);
-        updateAll(true);
-        renderSidebar();
+      const leadModelSel = createGlassySelect({
+        options: Object.keys(LEAD_MODELS).map((m) => ({ value: m, label: m })),
+        value: lead.model,
+        width: "100%",
+        onChange: (val) => {
+          lead.model = val;
+          normalizeActiveContacts(lead);
+          updateAll(true);
+          renderSidebar();
+        },
       });
+      ctrlCard.querySelector("#fdbs-lead-model-host").appendChild(leadModelSel.el);
       ctrlCard.querySelectorAll("[data-cid]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const cid = btn.dataset.cid;
@@ -2505,8 +2592,8 @@ function render({ model, el }) {
     });
   });
 
-  presetSel.addEventListener("change", () => {
-    const p = CLINICAL_PRESETS[presetSel.value];
+  function applyClinicalPreset(name) {
+    const p = CLINICAL_PRESETS[name];
     if (!p) return;
     leads = JSON.parse(JSON.stringify(p.leads));
     leads.forEach(normalizeActiveContacts);
@@ -2520,7 +2607,7 @@ function render({ model, el }) {
     controls.update();
     updateAll(true);
     renderSidebar();
-  });
+  }
 
   root.querySelector("#fdbs-toggle-2d").addEventListener("click", (e) => {
     showSlices2D = !showSlices2D;
@@ -2568,11 +2655,13 @@ function render({ model, el }) {
 
   // ---- Export Dropdown Menu ----
   const exportWrap = root.querySelector("#fdbs-export-wrap");
+  allGlassyMenus.add(exportWrap);
   root.querySelector("#fdbs-export-trigger").addEventListener("click", (e) => {
     e.stopPropagation();
-    exportWrap.classList.toggle("open");
+    const willOpen = !exportWrap.classList.contains("open");
+    closeAllGlassyMenus(exportWrap);
+    exportWrap.classList.toggle("open", willOpen);
   });
-  document.addEventListener("click", () => exportWrap.classList.remove("open"));
   root.querySelector("#fdbs-export-svg").addEventListener("click", () => { exportWrap.classList.remove("open"); exportAtlasSVG(); });
   root.querySelector("#fdbs-export-csv").addEventListener("click", () => { exportWrap.classList.remove("open"); exportCSV(); });
   root.querySelector("#fdbs-export-pdf").addEventListener("click", () => { exportWrap.classList.remove("open"); exportPDFReport(); });

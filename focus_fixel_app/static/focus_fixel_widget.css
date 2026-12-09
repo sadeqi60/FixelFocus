@@ -946,9 +946,36 @@
   color: #ffffff;
 }
 
-.fdbs-root[data-theme="light"] .fdbs-export-item:hover {
-  background: rgba(0, 33, 165, 0.12);
+.fdbs-export-item.selected {
+  background: rgba(250, 70, 22, 0.30);
+  color: #ffffff;
+}
+
+.fdbs-root[data-theme="light"] .fdbs-export-item:hover,
+.fdbs-root[data-theme="light"] .fdbs-export-item.selected {
+  background: rgba(0, 33, 165, 0.14);
   color: #0021A5;
+}
+
+.fdbs-gs-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.fdbs-gs-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fdbs-sidebar .fdbs-export-menu {
+  max-height: 240px;
+  overflow-y: auto;
+  min-width: 220px;
 }
 
 .fdbs-export-tag {
