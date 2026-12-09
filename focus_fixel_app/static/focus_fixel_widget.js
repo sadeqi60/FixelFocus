@@ -418,7 +418,7 @@ function render({ model, el }) {
   }
   document.addEventListener("click", () => closeAllGlassyMenus());
 
-  function createGlassySelect({ options, value, width = "auto", alignLeft = false, onChange }) {
+  function createGlassySelect({ options, value, width = "auto", alignLeft = false, openUp = false, onChange }) {
     const wrap = document.createElement("div");
     wrap.className = "fdbs-export-wrap";
     if (width !== "auto") wrap.style.width = width;
@@ -433,6 +433,7 @@ function render({ model, el }) {
     const menu = document.createElement("div");
     menu.className = "fdbs-export-menu";
     if (alignLeft) { menu.style.left = "0"; menu.style.right = "auto"; }
+    if (openUp) { menu.style.top = "auto"; menu.style.bottom = "calc(100% + 6px)"; }
 
     let currentValue = curOpt ? curOpt.value : "";
 
@@ -1717,6 +1718,7 @@ function render({ model, el }) {
         ],
         value: patient.sliceSource,
         width: "100%",
+        openUp: true,
         onChange: (val) => {
           patient.sliceSource = val;
           updateMRISlices();
