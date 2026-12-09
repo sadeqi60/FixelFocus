@@ -2130,6 +2130,36 @@ function render({ model, el }) {
       }
     }
 
+    // 3. Project pinned 3D annotations into editable SVG vector callouts + curved Bezier connectors
+    const escXml = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const annLayers = [];
+    for (const ann of annotations) {
+      const node = annNodes.get(ann.id);
+      tmpV.set(ann.pos3D[0], ann.pos3D[1], ann.pos3D[2]).project(camera);
+      if (tmpV.z < -1 || tmpV.z > 1) continue;
+      const ax = (tmpV.x * 0.5 + 0.5) * w;
+      const ay = (-tmpV.y * 0.5 + 0.5) * h;
+      const cardW = (node && node.card.offsetWidth) || Math.min(300, Math.max(140, ann.text.length * ann.fontSize * 0.58 + 24));
+      const cardH = (node && node.card.offsetHeight) || (ann.fontSize * 1.9 + 14);
+      const cx = Math.max(8, Math.min(w - cardW - 8, ax + ann.ox));
+      const cy = Math.max(76, Math.min(h - cardH - 8, ay + ann.oy));
+      const attachRight = ax > cx + cardW * 0.5;
+      const ex = attachRight ? cx + cardW : cx;
+      const ey = cy + cardH * 0.5;
+      const midX = (ax + ex) * 0.5;
+      const textFill = root.dataset.theme === "light" ? "#081536" : "#f8fafc";
+      const boxFill = hexToRgba(ann.color, root.dataset.theme === "light" ? 0.18 : 0.32);
+      annLayers.push(
+        `  <g id="${ann.id}">\n` +
+        `    <path d="M ${ax.toFixed(1)} ${ay.toFixed(1)} C ${midX.toFixed(1)} ${ay.toFixed(1)}, ${midX.toFixed(1)} ${ey.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}" fill="none" stroke="${ann.color}" stroke-width="1.9" stroke-linecap="round" opacity="0.92" />\n` +
+        `    <circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="7" fill="none" stroke="${ann.color}" stroke-width="1.4" opacity="0.55" />\n` +
+        `    <circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="3.8" fill="${ann.color}" stroke="#ffffff" stroke-width="1.4" />\n` +
+        `    <rect x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${cardW.toFixed(1)}" height="${cardH.toFixed(1)}" rx="10" ry="10" fill="${boxFill}" stroke="${ann.color}" stroke-width="1.5" />\n` +
+        `    <text x="${(cx + 10).toFixed(1)}" y="${(cy + cardH * 0.5 + ann.fontSize * 0.34).toFixed(1)}" fill="${textFill}" font-family="Source Sans 3, Helvetica, Arial, sans-serif" font-size="${ann.fontSize}" font-weight="600">${escXml(ann.text)}</text>\n` +
+        `  </g>`
+      );
+    }
+
     return [
       `<?xml version="1.0" encoding="UTF-8"?>`,
       `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">`,
@@ -2138,6 +2168,9 @@ function render({ model, el }) {
       `  </g>`,
       `  <g id="focus-connectome-vectors">`,
       ...tractLayers,
+      `  </g>`,
+      `  <g id="focus-annotations">`,
+      ...annLayers,
       `  </g>`,
       `</svg>`,
     ].join("\n");
@@ -2198,15 +2231,94 @@ function render({ model, el }) {
     }, null, 2);
   }
 
-  async function buildPDFDoc() {
-    const { jsPDF } = await import("https://esm.sh/jspdf@2.5.2");
-    const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  function captureAnnotated3DDataURL() {
     const prevGizmoVis = gizmoHelper.visible;
     gizmoHelper.visible = false;
     renderer.render(scene, camera);
-    const img3D = renderer.domElement.toDataURL("image/png");
+    const w = renderer.domElement.clientWidth || 1280;
+    const h = renderer.domElement.clientHeight || 720;
+    const scale = Math.min(2, renderer.domElement.width / Math.max(1, w));
+
+    const off = document.createElement("canvas");
+    off.width = Math.round(w * scale);
+    off.height = Math.round(h * scale);
+    const ctx = off.getContext("2d");
+    // Background matching current theme
+    const isLight = root.dataset.theme === "light";
+    const bgGrad = ctx.createRadialGradient(off.width * 0.5, off.height * 0.46, 10, off.width * 0.5, off.height * 0.46, off.width * 0.7);
+    if (isLight) { bgGrad.addColorStop(0, "#f6f9ff"); bgGrad.addColorStop(1, "#cbdcf5"); }
+    else { bgGrad.addColorStop(0, "#112a60"); bgGrad.addColorStop(1, "#020714"); }
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, off.width, off.height);
+    ctx.drawImage(renderer.domElement, 0, 0, off.width, off.height);
+
+    // Draw pinned annotations + curved Bezier connectors on top
+    ctx.save();
+    ctx.scale(scale, scale);
+    const tmpV = new THREE.Vector3();
+    for (const ann of annotations) {
+      const node = annNodes.get(ann.id);
+      tmpV.set(ann.pos3D[0], ann.pos3D[1], ann.pos3D[2]).project(camera);
+      if (tmpV.z < -1 || tmpV.z > 1) continue;
+      const ax = (tmpV.x * 0.5 + 0.5) * w;
+      const ay = (-tmpV.y * 0.5 + 0.5) * h;
+      const cardW = (node && node.card.offsetWidth) || Math.min(300, Math.max(140, ann.text.length * ann.fontSize * 0.58 + 24));
+      const cardH = (node && node.card.offsetHeight) || (ann.fontSize * 1.9 + 14);
+      const cx = Math.max(8, Math.min(w - cardW - 8, ax + ann.ox));
+      const cy = Math.max(76, Math.min(h - cardH - 8, ay + ann.oy));
+      const attachRight = ax > cx + cardW * 0.5;
+      const ex = attachRight ? cx + cardW : cx;
+      const ey = cy + cardH * 0.5;
+      const midX = (ax + ex) * 0.5;
+
+      // Curved Bezier connector
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.bezierCurveTo(midX, ay, midX, ey, ex, ey);
+      ctx.strokeStyle = ann.color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Anchor ring & dot
+      ctx.beginPath();
+      ctx.arc(ax, ay, 7, 0, Math.PI * 2);
+      ctx.strokeStyle = hexToRgba(ann.color, 0.55);
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(ax, ay, 3.8, 0, Math.PI * 2);
+      ctx.fillStyle = ann.color;
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Rounded callout card
+      ctx.beginPath();
+      ctx.roundRect(cx, cy, cardW, cardH, 10);
+      ctx.fillStyle = hexToRgba(ann.color, isLight ? 0.22 : 0.36);
+      ctx.fill();
+      ctx.strokeStyle = ann.color;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Label text
+      ctx.font = `600 ${ann.fontSize}px "Source Sans 3", Helvetica, Arial, sans-serif`;
+      ctx.fillStyle = isLight ? "#081536" : "#f8fafc";
+      ctx.textBaseline = "middle";
+      ctx.fillText(ann.text, cx + 10, cy + cardH * 0.5, cardW - 20);
+    }
+    ctx.restore();
+
     gizmoHelper.visible = prevGizmoVis;
     renderer.render(scene, camera);
+    return off.toDataURL("image/png");
+  }
+
+  async function buildPDFDoc() {
+    const { jsPDF } = await import("https://esm.sh/jspdf@2.5.2");
+    const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+    const img3D = captureAnnotated3DDataURL();
 
     const wasHidden = !showSlices2D;
     if (wasHidden) { showSlices2D = true; updateMRISlices(); }
