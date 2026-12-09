@@ -2147,15 +2147,16 @@ function render({ model, el }) {
       const ex = attachRight ? cx + cardW : cx;
       const ey = cy + cardH * 0.5;
       const midX = (ax + ex) * 0.5;
-      const textFill = root.dataset.theme === "light" ? "#081536" : "#f8fafc";
-      const boxFill = hexToRgba(ann.color, root.dataset.theme === "light" ? 0.18 : 0.32);
+      const isLight = root.dataset.theme === "light";
+      const textFill = isLight ? "#081536" : "#f8fafc";
+      const boxFill = isLight ? "rgba(255, 255, 255, 0.90)" : "rgba(8, 20, 48, 0.84)";
       annLayers.push(
         `  <g id="${ann.id}">\n` +
-        `    <path d="M ${ax.toFixed(1)} ${ay.toFixed(1)} C ${midX.toFixed(1)} ${ay.toFixed(1)}, ${midX.toFixed(1)} ${ey.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}" fill="none" stroke="${ann.color}" stroke-width="1.9" stroke-linecap="round" opacity="0.92" />\n` +
-        `    <circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="7" fill="none" stroke="${ann.color}" stroke-width="1.4" opacity="0.55" />\n` +
-        `    <circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="3.8" fill="${ann.color}" stroke="#ffffff" stroke-width="1.4" />\n` +
-        `    <rect x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${cardW.toFixed(1)}" height="${cardH.toFixed(1)}" rx="10" ry="10" fill="${boxFill}" stroke="${ann.color}" stroke-width="1.5" />\n` +
-        `    <text x="${(cx + 10).toFixed(1)}" y="${(cy + cardH * 0.5 + ann.fontSize * 0.34).toFixed(1)}" fill="${textFill}" font-family="Source Sans 3, Helvetica, Arial, sans-serif" font-size="${ann.fontSize}" font-weight="600">${escXml(ann.text)}</text>\n` +
+        `    <path d="M ${ax.toFixed(1)} ${ay.toFixed(1)} C ${midX.toFixed(1)} ${ay.toFixed(1)}, ${midX.toFixed(1)} ${ey.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}" fill="none" stroke="${ann.color}" stroke-width="2.1" stroke-linecap="round" opacity="0.95" />\n` +
+        `    <circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="7" fill="none" stroke="${ann.color}" stroke-width="1.5" opacity="0.65" />\n` +
+        `    <circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="4" fill="${ann.color}" stroke="#ffffff" stroke-width="1.5" />\n` +
+        `    <rect x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${cardW.toFixed(1)}" height="${cardH.toFixed(1)}" rx="10" ry="10" fill="${boxFill}" stroke="${ann.color}" stroke-width="1.8" />\n` +
+        `    <text x="${(cx + 10).toFixed(1)}" y="${(cy + cardH * 0.5 + ann.fontSize * 0.34).toFixed(1)}" fill="${textFill}" font-family="Source Sans 3, Helvetica, Arial, sans-serif" font-size="${ann.fontSize}" font-weight="700">${escXml(ann.text)}</text>\n` +
         `  </g>`
       );
     }
@@ -2293,13 +2294,13 @@ function render({ model, el }) {
       ctx.lineWidth = 1.4;
       ctx.stroke();
 
-      // Rounded callout card
+      // Rounded callout card (high-contrast glassy fill readable on any background)
       ctx.beginPath();
       ctx.roundRect(cx, cy, cardW, cardH, 10);
-      ctx.fillStyle = hexToRgba(ann.color, isLight ? 0.22 : 0.36);
+      ctx.fillStyle = isLight ? "rgba(255, 255, 255, 0.90)" : "rgba(8, 20, 48, 0.84)";
       ctx.fill();
       ctx.strokeStyle = ann.color;
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.8;
       ctx.stroke();
 
       // Label text
