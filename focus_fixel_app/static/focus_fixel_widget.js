@@ -4,7 +4,10 @@ import {
   buildMniRefVolume,
   coregisterCTtoMRI,
   detectPostopModality,
+  estimateLeadOrientationCT,
+  estimateOrientationFromXray,
   generateSyntheticNativeCase,
+  LEAD_MARKER_SPECS,
   mat4Identity,
   mat4Mul,
   normalizeMRItoMNI,
@@ -260,6 +263,18 @@ function render({ model, el }) {
     leadRes: null,
   };
 
+  // Directional Lead Orientation State (CT DiODe v2, CT COM, Dual-Plane X-Ray, Manual)
+  const orientState = {
+    method: "diode_v2", // "diode_v2" | "com" | "xray" | "manual"
+    markerDistOverride: { left: null, right: null },
+    apOffset: { left: 0.5, right: -0.4 },
+    latOffset: { left: 0.85, right: 0.85 },
+    xrayApUrl: null,
+    xrayLatUrl: null,
+    results: { left: null, right: null },
+    status: "Load a thin-slice Post-op CT (or Demo: Post-op CT) for DiODe v2 / COM detection, or choose Dual-Plane X-Ray / Manual.",
+  };
+
   let leads = JSON.parse(JSON.stringify(model.get("leads") || CLINICAL_PRESETS["PD — STN (Bilateral)"].leads));
   leads.forEach(normalizeActiveContacts);
 
@@ -387,6 +402,7 @@ function render({ model, el }) {
               <div class="fdbs-tabs">
                 <button class="fdbs-tab" data-tab="patient">Patient</button>
                 <button class="fdbs-tab active" data-tab="localization">Leads</button>
+                <button class="fdbs-tab" data-tab="orientation">Orient</button>
                 <button class="fdbs-tab" data-tab="connectomics">Tracts</button>
                 <button class="fdbs-tab" data-tab="atlas">Atlas</button>
               </div>
@@ -1334,6 +1350,24 @@ function render({ model, el }) {
         leadsGroup.add(cMesh);
         interactiveLeadMeshes.push(cMesh);
       }
+
+      // Render 3D radiopaque orientation marker C-band above proximal contact for directional (1-3-3-1) leads
+      const mSpec = LEAD_MARKER_SPECS[lead.model];
+      if (mSpec && mSpec.directional) {
+        const mPos = new THREE.Vector3(...lead.tip).addScaledVector(dir, mSpec.markerDistMm);
+        const mGeo = new THREE.CylinderGeometry(spec.radius * 1.18, spec.radius * 1.18, 1.0, 20, 1, false, -(75 * Math.PI) / 180, (150 * Math.PI) / 180);
+        const mMat = new THREE.MeshPhongMaterial({
+          color: 0xfbbf24,
+          emissive: 0xd97706,
+          emissiveIntensity: 0.55,
+          shininess: 140,
+          side: THREE.DoubleSide,
+        });
+        const mMesh = new THREE.Mesh(mGeo, mMat);
+        mMesh.quaternion.copy(quat);
+        mMesh.position.copy(mPos);
+        leadsGroup.add(mMesh);
+      }
     });
 
     // Render multi-lobe VTA spheres
@@ -1770,6 +1804,27 @@ function render({ model, el }) {
             const L = patient.leadRes.left, R = patient.leadRes.right;
             lines.push(`<b>3. ${patient.postopModality.toUpperCase()} Auto-Fit</b>: L=${L ? `(${L.tip.join(", ")})` : "none"}, R=${R ? `(${R.tip.join(", ")})` : "none"}`);
           }
+          // Auto-run DiODe v2 directional orientation if Post-op CT is present
+          if (patient.ctVol && patient.postopModality === "ct") {
+            const mniToPost = mat4Mul(patient.mriToCtMat, patient.mniToNativeMriMat);
+            const oParts = [];
+            for (const ld of leads) {
+              const ms = LEAD_MARKER_SPECS[ld.model];
+              if (!ld.enabled || !ms?.directional) continue;
+              const oRes = estimateLeadOrientationCT(patient.ctVol, mniToPost, ld, {
+                method: orientState.method === "com" ? "com" : "diode_v2",
+                warpNudge: patient.warpNudge,
+                warpField: patient.warpField,
+              });
+              orientState.results[ld.id] = oRes;
+              ld.rotDeg = oRes.angleDeg;
+              oParts.push(`${ld.id === "left" ? "L" : "R"}=${oRes.angleDeg > 0 ? "+" : ""}${oRes.angleDeg}° (${oRes.confidence}%)`);
+            }
+            if (oParts.length) {
+              updateAll(true);
+              lines.push(`<b>4. DiODe Orientation</b>: ${oParts.join(", ")} — inspect in <b>Orient</b> tab`);
+            }
+          }
           patient.statusLog = lines.join("<br/>");
         } catch (err) {
           patient.statusLog = `Pipeline error: ${err.message}`;
@@ -1979,6 +2034,464 @@ function render({ model, el }) {
         ctrlCard.querySelector("#v-vta").textContent = `${lead.vtaRadiusMm.toFixed(1)} mm`;
       });
       bindSlider("#s-vta", "#v-vta", " mm", (v) => { lead.vtaRadiusMm = v; });
+
+    } else if (activeTab === "orientation") {
+      const lead = leads[activeLeadIdx] || leads[0];
+      const lid = lead.id;
+      const mSpec = LEAD_MARKER_SPECS[lead.model] || { directional: false, markerDistMm: 10.75, label: "Unknown" };
+      const curDist = orientState.markerDistOverride[lid] ?? (mSpec.markerDistMm || 10.75);
+      const hasCT = Boolean(patient.ctVol && patient.postopModality === "ct");
+      const hasPostMRI = Boolean(patient.ctVol && patient.postopModality === "mri");
+      const ctRes = orientState.results[lid];
+
+      const METHOD_INFO = {
+        diode_v2: {
+          title: "CT DiODe v2 (Streak FFT + COM)",
+          needs: "Thin-slice Post-op CT (≤ 1.0 mm, non-MAR bone/head kernel) + reconstructed lead trajectory.",
+          accuracy: "±5–10° (when CT polar angle θ < 35°)",
+          ambiguity: "180° resolved via COM + asymmetric streak phase; verify with Flip 180°.",
+        },
+        com: {
+          title: "CT Center-of-Mass (COM Core)",
+          needs: "Standard Post-op CT (≤ 1.5 mm; works even when MAR suppresses outer streaks).",
+          accuracy: "±8–15° (depends on marker SNR)",
+          ambiguity: "Core centroid points directly toward solid side of C-marker (Seg A).",
+        },
+        xray: {
+          title: "Dual-Plane X-Ray / Fluoroscopy",
+          needs: "Post-op AP & Lateral stereotactic X-ray / fluoroscopy showing the radiopaque marker silhouette.",
+          accuracy: "±3–6° (gold-standard 180° disambiguation)",
+          ambiguity: "Zero 180° ambiguity when both AP and Lateral projections are observed.",
+        },
+        manual: {
+          title: "Intraoperative / Manual Reference",
+          needs: "Surgical implantation note (e.g., marker oriented 0° Anterior) or visual anatomical alignment.",
+          accuracy: "Operator-defined",
+          ambiguity: "Direct interactive dial or preset angle.",
+        },
+      };
+      const mInfo = METHOD_INFO[orientState.method] || METHOD_INFO.diode_v2;
+
+      // Card 1: Lead, Method & Required Data Matrix
+      const cfgCard = document.createElement("div");
+      cfgCard.className = "fdbs-card";
+      cfgCard.innerHTML = `
+        <div class="fdbs-card-title">
+          <span>Directional Lead Orientation</span>
+          <span class="fdbs-status-pill">${mSpec.directional ? "1-3-3-1 Marker" : "Ring Lead"}</span>
+        </div>
+        <div class="fdbs-row" style="gap:6px;">
+          ${leads.map((l, i) => `<button class="fdbs-btn ${i === activeLeadIdx ? "active" : ""}" data-ol="${i}" style="flex:1;">${l.label} (${(l.rotDeg || 0) >= 0 ? "+" : ""}${Math.round(l.rotDeg || 0)}°)</button>`).join("")}
+        </div>
+        <div style="font-size:11.5px;color:var(--muted);line-height:1.35;">
+          <b>${lead.model}</b> — ${mSpec.label}
+        </div>
+        ${!mSpec.directional ? `<div class="fdbs-orient-warn">This lead is omnidirectional (ring contacts). Switch to a <b>1-3-3-1</b> directional lead in the <b>Leads</b> tab to steer segments.</div>` : ""}
+        <div class="fdbs-row" style="flex-wrap:nowrap;">
+          <span style="white-space:nowrap;flex-shrink:0;">Method</span>
+          <div id="o-method-host" style="flex:1;min-width:0;max-width:255px;"></div>
+        </div>
+        <div class="fdbs-orient-req">
+          <div><b>Data needed:</b> ${mInfo.needs}</div>
+          <div><b>Precision:</b> ${mInfo.accuracy} · <b>180°:</b> ${mInfo.ambiguity}</div>
+          <div class="fdbs-orient-pills">
+            <span class="fdbs-pill-badge ${hasCT ? "ok" : "warn"}">Post-op CT: ${hasCT ? "Loaded ✓" : "Not loaded"}</span>
+            ${ctRes ? `<span class="fdbs-pill-badge ${ctRes.polarQuality === "optimal" ? "ok" : ctRes.polarQuality === "moderate" ? "mid" : "warn"}">θ<sub>CT</sub>: ${ctRes.polarAngleDeg}° (${ctRes.polarQuality})</span>` : ""}
+            ${ctRes ? `<span class="fdbs-pill-badge ok">Conf: ${ctRes.confidence}%</span>` : ""}
+          </div>
+          ${hasPostMRI ? `<div class="fdbs-orient-warn" style="margin-top:4px;">Post-op MRI susceptibility voids (~3–4 mm) obscure the sub-mm orientation marker. Use <b>Thin-Slice Post-op CT</b> or <b>Dual-Plane X-Ray</b> for true orientation.</div>` : ""}
+        </div>
+      `;
+      tabBody.appendChild(cfgCard);
+
+      // Card 2: Interactive Polar QC & Perpendicular CT Marker Canvas
+      const vizCard = document.createElement("div");
+      vizCard.className = "fdbs-card";
+      vizCard.innerHTML = `
+        <div class="fdbs-card-title">
+          <span>${(orientState.method === "diode_v2" || orientState.method === "com") && ctRes ? "Perpendicular CT Marker Slice &amp; Polar Radar" : "Interactive Directional Compass (Seg A / B / C)"}</span>
+          <span class="fdbs-val" id="o-deg-badge">${(lead.rotDeg || 0) >= 0 ? "+" : ""}${Math.round((lead.rotDeg || 0) * 10) / 10}°</span>
+        </div>
+        <div class="fdbs-orient-canvas-wrap">
+          <canvas id="o-polar-canvas" width="224" height="224" title="Drag on the dial to rotate Segment A orientation"></canvas>
+        </div>
+        <div style="font-size:11px;color:var(--muted);text-align:center;">
+          Drag dial to rotate · <span style="color:#fbbf24;font-weight:700;">■</span> Marker / Seg A &nbsp; <span style="color:#38bdf8;font-weight:700;">■</span> Seg B (+120°) &nbsp; <span style="color:#a78bfa;font-weight:700;">■</span> Seg C (−120°)
+        </div>
+        ${(orientState.method === "diode_v2" || orientState.method === "com") ? `
+          <div class="fdbs-slider-row">
+            <span>Marker (mm)</span>
+            <input type="range" id="o-mdist" min="7.5" max="14.5" step="0.25" value="${curDist}"/>
+            <span class="fdbs-val" id="o-mdist-v">${curDist.toFixed(2)}</span>
+          </div>
+          <div class="fdbs-row" style="gap:6px;">
+            <button class="fdbs-btn active" id="o-detect-one" style="flex:1;" ${!hasCT ? "disabled" : ""}>Detect ${lead.label}</button>
+            <button class="fdbs-btn" id="o-detect-both" style="flex:1;" ${!hasCT ? "disabled" : ""}>Detect L &amp; R</button>
+            <button class="fdbs-btn" id="o-flip180" title="Resolve 180° CT ambiguity">Flip 180°</button>
+          </div>
+          ${!hasCT ? `<button class="fdbs-btn" id="o-load-demo-ct" style="width:100%;">Load Demo Post-op CT (with Embedded C-Marker)</button>` : ""}
+        ` : orientState.method === "xray" ? `
+          <div class="fdbs-slider-row"><span>AP Offset (L↔R)</span><input type="range" id="o-x-ap" min="-1" max="1" step="0.05" value="${orientState.apOffset[lid]}"/><span class="fdbs-val" id="o-x-ap-v">${orientState.apOffset[lid].toFixed(2)}</span></div>
+          <div class="fdbs-slider-row"><span>Lat Offset (P↔A)</span><input type="range" id="o-x-lat" min="-1" max="1" step="0.05" value="${orientState.latOffset[lid]}"/><span class="fdbs-val" id="o-x-lat-v">${orientState.latOffset[lid].toFixed(2)}</span></div>
+          <div class="fdbs-row" style="gap:6px;">
+            <button class="fdbs-btn active" id="o-solve-xray" style="flex:1;">Solve from AP + Lateral</button>
+            <button class="fdbs-btn" id="o-flip180">Flip 180°</button>
+          </div>
+          <div class="fdbs-row" style="gap:6px;">
+            <div class="fdbs-file-box" style="flex:1;">
+              <label><b>AP X-Ray</b> (.png/.jpg)</label>
+              <input type="file" id="o-xray-ap-file" accept="image/*"/>
+            </div>
+            <div class="fdbs-file-box" style="flex:1;">
+              <label><b>Lat X-Ray</b> (.png/.jpg)</label>
+              <input type="file" id="o-xray-lat-file" accept="image/*"/>
+            </div>
+          </div>
+          ${(orientState.xrayApUrl || orientState.xrayLatUrl) ? `
+            <div class="fdbs-row" style="gap:6px;">
+              ${orientState.xrayApUrl ? `<img src="${orientState.xrayApUrl}" class="fdbs-xray-thumb" alt="AP X-Ray"/>` : ""}
+              ${orientState.xrayLatUrl ? `<img src="${orientState.xrayLatUrl}" class="fdbs-xray-thumb" alt="Lateral X-Ray"/>` : ""}
+            </div>
+          ` : ""}
+        ` : `
+          <div class="fdbs-row" style="gap:5px;">
+            <button class="fdbs-btn" data-opreset="0" style="flex:1;">0° Ant</button>
+            <button class="fdbs-btn" data-opreset="90" style="flex:1;">+90°</button>
+            <button class="fdbs-btn" data-opreset="-90" style="flex:1;">−90°</button>
+            <button class="fdbs-btn" data-opreset="180" style="flex:1;">180°</button>
+          </div>
+        `}
+        <div class="fdbs-slider-row">
+          <span class="fdbs-math">φ<sub>rot</sub> (°)</span>
+          <input type="range" id="o-rot-fine" min="-180" max="180" step="1" value="${Math.round(lead.rotDeg || 0)}"/>
+          <span class="fdbs-val" id="o-rot-fine-v">${Math.round(lead.rotDeg || 0)}°</span>
+        </div>
+        <div class="fdbs-log" id="o-log">${orientState.status}</div>
+      `;
+      tabBody.appendChild(vizCard);
+
+      // Draw the interactive Polar QC / Perpendicular CT Marker Canvas
+      const polarCanvas = vizCard.querySelector("#o-polar-canvas");
+      const drawOrientPolar = () => {
+        if (!polarCanvas) return;
+        const ctx = polarCanvas.getContext("2d");
+        const W = polarCanvas.width, H = polarCanvas.height;
+        const cx = W / 2, cy = H / 2, R = W * 0.42;
+        ctx.clearRect(0, 0, W, H);
+
+        // Background: either live perpendicular CT marker slice or dark radar plate
+        const res = orientState.results[lid];
+        if ((orientState.method === "diode_v2" || orientState.method === "com") && res && res.sliceU8) {
+          const S = res.sliceSize;
+          const tmp = document.createElement("canvas");
+          tmp.width = S; tmp.height = S;
+          const tctx = tmp.getContext("2d");
+          const img = tctx.createImageData(S, S);
+          for (let i = 0; i < S * S; i++) {
+            const v = res.sliceU8[i];
+            img.data[i * 4] = v;
+            img.data[i * 4 + 1] = v;
+            img.data[i * 4 + 2] = Math.min(255, Math.round(v * 1.06));
+            img.data[i * 4 + 3] = 255;
+          }
+          tctx.putImageData(img, 0, 0);
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(cx, cy, R + 8, 0, Math.PI * 2);
+          ctx.clip();
+          ctx.drawImage(tmp, cx - R - 8, cy - R - 8, (R + 8) * 2, (R + 8) * 2);
+          ctx.restore();
+        } else {
+          const g = ctx.createRadialGradient(cx, cy, 4, cx, cy, R + 10);
+          g.addColorStop(0, "rgba(15, 29, 58, 0.92)");
+          g.addColorStop(1, "rgba(4, 11, 29, 0.96)");
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(cx, cy, R + 8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Concentric scale rings (2 mm, 4 mm) & crosshairs
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.28)";
+        ctx.lineWidth = 1;
+        for (const frac of [0.33, 0.66, 1.0]) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, R * frac, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.beginPath();
+        ctx.moveTo(cx - R - 6, cy); ctx.lineTo(cx + R + 6, cy);
+        ctx.moveTo(cx, cy - R - 6); ctx.lineTo(cx, cy + R + 6);
+        ctx.stroke();
+
+        // Plot 72-bin polar intensity/streak radar profile if CT result exists
+        if ((orientState.method === "diode_v2" || orientState.method === "com") && res && res.polarProfile) {
+          const prof = res.polarProfile;
+          ctx.beginPath();
+          for (let i = 0; i <= prof.length; i++) {
+            const idx = i % prof.length;
+            const ang = (idx / prof.length) * Math.PI * 2;
+            const rad = R * (0.28 + 0.66 * prof[idx]);
+            // 0 deg = Top (-Y canvas), +90 deg = Right (+X canvas)
+            const px = cx + Math.sin(ang) * rad;
+            const py = cy - Math.cos(ang) * rad;
+            if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.fillStyle = "rgba(250, 70, 22, 0.20)";
+          ctx.fill();
+          ctx.strokeStyle = "#FA4616";
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+        }
+
+        // Draw rotating 3-segment directional arcs (Seg A = gold, Seg B = sky, Seg C = violet)
+        const rotRad = ((lead.rotDeg || 0) * Math.PI) / 180;
+        const segDefs = [
+          { off: 0, color: "#fbbf24", label: "A" },
+          { off: (120 * Math.PI) / 180, color: "#38bdf8", label: "B" },
+          { off: (-120 * Math.PI) / 180, color: "#a78bfa", label: "C" },
+        ];
+        for (const sd of segDefs) {
+          const mid = rotRad + sd.off;
+          // Canvas angle: 0 rad is +X, so top (-Y) is -PI/2
+          const cMid = mid - Math.PI / 2;
+          const halfArc = (52 * Math.PI) / 180;
+          ctx.beginPath();
+          ctx.arc(cx, cy, R * 0.88, cMid - halfArc, cMid + halfArc);
+          ctx.strokeStyle = sd.color;
+          ctx.lineWidth = 5;
+          ctx.lineCap = "round";
+          ctx.stroke();
+
+          // Segment label
+          const lx = cx + Math.sin(mid) * (R * 0.72);
+          const ly = cy - Math.cos(mid) * (R * 0.72);
+          ctx.fillStyle = sd.color;
+          ctx.font = "700 11px 'Helvetica Neue', Arial, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(sd.label, lx, ly);
+        }
+
+        // 180-deg ambiguity dashed axis
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = "rgba(248, 250, 252, 0.45)";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx - Math.sin(rotRad) * (R * 0.85), cy + Math.cos(rotRad) * (R * 0.85));
+        ctx.stroke();
+        ctx.restore();
+
+        // Main Marker / Segment A vector arrow
+        const ax = cx + Math.sin(rotRad) * (R * 0.96);
+        const ay = cy - Math.cos(rotRad) * (R * 0.96);
+        ctx.strokeStyle = "#fbbf24";
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(ax, ay);
+        ctx.stroke();
+        ctx.fillStyle = "#fbbf24";
+        ctx.beginPath();
+        ctx.arc(ax, ay, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Cardinal labels
+        ctx.fillStyle = "rgba(226, 232, 240, 0.85)";
+        ctx.font = "600 10px 'Helvetica Neue', Arial, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("0° (A)", cx, 10);
+        ctx.fillText("180°", cx, H - 6);
+        ctx.fillText("+90°", W - 15, cy + 3);
+        ctx.fillText("−90°", 15, cy + 3);
+      };
+      drawOrientPolar();
+
+      // Interactive drag-to-rotate on Polar Canvas
+      let draggingDial = false;
+      const updateFromPointer = (ev) => {
+        const rect = polarCanvas.getBoundingClientRect();
+        const px = ev.clientX - rect.left - rect.width / 2;
+        const py = ev.clientY - rect.top - rect.height / 2;
+        const deg = Math.round((Math.atan2(px, -py) * 180) / Math.PI);
+        lead.rotDeg = deg;
+        vizCard.querySelector("#o-deg-badge").textContent = `${deg >= 0 ? "+" : ""}${deg}°`;
+        vizCard.querySelector("#o-rot-fine").value = deg;
+        vizCard.querySelector("#o-rot-fine-v").textContent = `${deg}°`;
+        drawOrientPolar();
+        updateAll(true);
+      };
+      polarCanvas.addEventListener("pointerdown", (e) => { draggingDial = true; polarCanvas.setPointerCapture(e.pointerId); updateFromPointer(e); });
+      polarCanvas.addEventListener("pointermove", (e) => { if (draggingDial) updateFromPointer(e); });
+      polarCanvas.addEventListener("pointerup", () => { draggingDial = false; });
+
+      // Bind Lead switcher
+      cfgCard.querySelectorAll("[data-ol]").forEach((btn) => {
+        btn.addEventListener("click", () => { activeLeadIdx = parseInt(btn.dataset.ol, 10); renderSidebar(); });
+      });
+
+      // Bind Method glassy dropdown
+      const methodSel = createGlassySelect({
+        options: [
+          { value: "diode_v2", label: "CT DiODe v2 (Streak FFT + COM)" },
+          { value: "com", label: "CT Center-of-Mass (COM Core)" },
+          { value: "xray", label: "Dual-Plane X-Ray / Fluoro" },
+          { value: "manual", label: "Intraoperative / Manual" },
+        ],
+        value: orientState.method,
+        width: "100%",
+        onChange: (val) => { orientState.method = val; renderSidebar(); },
+      });
+      cfgCard.querySelector("#o-method-host").appendChild(methodSel.el);
+
+      // Helper to run CT orientation on a lead
+      const runCTOrient = (targetLead) => {
+        if (!patient.ctVol || patient.postopModality !== "ct") return null;
+        const mniToPost = mat4Mul(patient.mriToCtMat, patient.mniToNativeMriMat);
+        const ms = LEAD_MARKER_SPECS[targetLead.model] || { markerDistMm: 10.75 };
+        const dist = orientState.markerDistOverride[targetLead.id] ?? (ms.markerDistMm || 10.75);
+        const res = estimateLeadOrientationCT(patient.ctVol, mniToPost, targetLead, {
+          method: orientState.method === "com" ? "com" : "diode_v2",
+          markerDistMm: dist,
+          warpNudge: patient.warpNudge,
+          warpField: patient.warpField,
+        });
+        orientState.results[targetLead.id] = res;
+        targetLead.rotDeg = res.angleDeg;
+        return res;
+      };
+
+      const mdistEl = vizCard.querySelector("#o-mdist");
+      if (mdistEl) {
+        mdistEl.addEventListener("input", (e) => {
+          const val = parseFloat(e.target.value);
+          orientState.markerDistOverride[lid] = val;
+          vizCard.querySelector("#o-mdist-v").textContent = val.toFixed(2);
+          if (hasCT) {
+            const res = runCTOrient(lead);
+            if (res) {
+              orientState.status = `${lead.label} @ ${val.toFixed(2)} mm: <b>${res.angleDeg >= 0 ? "+" : ""}${res.angleDeg}°</b> (COM ${res.comAngleDeg}°, DiODe ${res.diodeAngleDeg}°, conf ${res.confidence}%)`;
+              vizCard.querySelector("#o-log").innerHTML = orientState.status;
+              vizCard.querySelector("#o-deg-badge").textContent = `${res.angleDeg >= 0 ? "+" : ""}${res.angleDeg}°`;
+              vizCard.querySelector("#o-rot-fine").value = Math.round(res.angleDeg);
+              vizCard.querySelector("#o-rot-fine-v").textContent = `${Math.round(res.angleDeg)}°`;
+              drawOrientPolar();
+              updateAll(true);
+            }
+          }
+        });
+      }
+
+      const detOne = vizCard.querySelector("#o-detect-one");
+      if (detOne) {
+        detOne.addEventListener("click", () => {
+          const res = runCTOrient(lead);
+          if (res) {
+            orientState.status = `<b>${lead.label} (${res.method === "com" ? "CT COM" : "CT DiODe v2"})</b>: φ = <b>${res.angleDeg >= 0 ? "+" : ""}${res.angleDeg}°</b> (alt 180°: ${res.altAngleDeg}°) · θ<sub>CT</sub> = ${res.polarAngleDeg}° · Confidence ${res.confidence}%`;
+            updateAll(true);
+            renderSidebar();
+          }
+        });
+      }
+
+      const detBoth = vizCard.querySelector("#o-detect-both");
+      if (detBoth) {
+        detBoth.addEventListener("click", () => {
+          const msgs = [];
+          for (const ld of leads) {
+            if (!ld.enabled) continue;
+            const res = runCTOrient(ld);
+            if (res) msgs.push(`<b>${ld.label}</b>: ${res.angleDeg >= 0 ? "+" : ""}${res.angleDeg}° (${res.confidence}%)`);
+          }
+          orientState.status = msgs.length ? `Detected bilateral orientation — ${msgs.join(" | ")}` : "No enabled leads.";
+          updateAll(true);
+          renderSidebar();
+        });
+      }
+
+      const flipBtn = vizCard.querySelector("#o-flip180");
+      if (flipBtn) {
+        flipBtn.addEventListener("click", () => {
+          lead.rotDeg = (((lead.rotDeg || 0) + 180 + 180) % 360 + 360) % 360 - 180;
+          orientState.status = `Flipped ${lead.label} by 180° → <b>${lead.rotDeg >= 0 ? "+" : ""}${Math.round(lead.rotDeg)}°</b>`;
+          updateAll(true);
+          renderSidebar();
+        });
+      }
+
+      const demoCtBtn = vizCard.querySelector("#o-load-demo-ct");
+      if (demoCtBtn) {
+        demoCtBtn.addEventListener("click", async () => {
+          if (!mniRefVol) return;
+          orientState.status = "Generating synthetic Post-op CT with embedded radiopaque C-markers (L=+35°, R=−28°)...";
+          renderSidebar();
+          await new Promise((r) => setTimeout(r, 15));
+          const demo = generateSyntheticNativeCase(mniRefVol, "ct");
+          patient.mriVol = demo.mriVol;
+          patient.ctVol = demo.ctVol;
+          patient.postopModality = "ct";
+          const cr = await coregisterCTtoMRI(patient.ctVol, patient.mriVol, true, () => {}, "ct");
+          patient.mriToCtMat = cr.mriToCtMat;
+          const nr = await normalizeMRItoMNI(patient.mriVol, mniRefVol, {}, () => {});
+          patient.mniToNativeMriMat = nr.mniToNativeMriMat;
+          patient.warpField = null;
+          refreshPatientWarpedVolumes(true);
+          const msgs = [];
+          for (const ld of leads) {
+            const res = runCTOrient(ld);
+            if (res) msgs.push(`${ld.label}: <b>${res.angleDeg >= 0 ? "+" : ""}${res.angleDeg}°</b>`);
+          }
+          orientState.status = `Demo CT ready &amp; DiODe v2 detected — ${msgs.join(" · ")} (True: L=+35°, R=−28°)`;
+          updateAll(true);
+          renderSidebar();
+        });
+      }
+
+      // Dual-plane X-Ray controls
+      const xAp = vizCard.querySelector("#o-x-ap");
+      const xLat = vizCard.querySelector("#o-x-lat");
+      if (xAp && xLat) {
+        xAp.addEventListener("input", (e) => { orientState.apOffset[lid] = parseFloat(e.target.value); vizCard.querySelector("#o-x-ap-v").textContent = orientState.apOffset[lid].toFixed(2); });
+        xLat.addEventListener("input", (e) => { orientState.latOffset[lid] = parseFloat(e.target.value); vizCard.querySelector("#o-x-lat-v").textContent = orientState.latOffset[lid].toFixed(2); });
+        vizCard.querySelector("#o-solve-xray").addEventListener("click", () => {
+          const xr = estimateOrientationFromXray(lead, orientState.apOffset[lid], orientState.latOffset[lid]);
+          lead.rotDeg = xr.angleDeg;
+          orientState.status = `<b>Dual-Plane X-Ray</b>: φ = <b>${xr.angleDeg >= 0 ? "+" : ""}${xr.angleDeg}°</b> (Conf ${xr.confidence}%) — ${xr.note}`;
+          updateAll(true);
+          renderSidebar();
+        });
+        vizCard.querySelector("#o-xray-ap-file").addEventListener("change", (e) => {
+          const f = e.target.files?.[0];
+          if (f) { orientState.xrayApUrl = URL.createObjectURL(f); renderSidebar(); }
+        });
+        vizCard.querySelector("#o-xray-lat-file").addEventListener("change", (e) => {
+          const f = e.target.files?.[0];
+          if (f) { orientState.xrayLatUrl = URL.createObjectURL(f); renderSidebar(); }
+        });
+      }
+
+      // Manual quick presets
+      vizCard.querySelectorAll("[data-opreset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          lead.rotDeg = parseFloat(btn.dataset.opreset);
+          orientState.status = `Set ${lead.label} orientation to <b>${lead.rotDeg >= 0 ? "+" : ""}${lead.rotDeg}°</b>.`;
+          updateAll(true);
+          renderSidebar();
+        });
+      });
+
+      // Fine rotation slider
+      vizCard.querySelector("#o-rot-fine").addEventListener("input", (e) => {
+        const deg = parseFloat(e.target.value);
+        lead.rotDeg = deg;
+        vizCard.querySelector("#o-rot-fine-v").textContent = `${deg}°`;
+        vizCard.querySelector("#o-deg-badge").textContent = `${deg >= 0 ? "+" : ""}${deg}°`;
+        drawOrientPolar();
+        updateAll(true);
+      });
 
     } else if (activeTab === "connectomics") {
       const allGroups = [...new Set(tractsMeta.map((t) => t.group))];

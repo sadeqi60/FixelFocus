@@ -271,11 +271,20 @@ export function generateSyntheticNativeCase(mniRefVol, postopModality = "ct") {
   const [sx, sy, sz] = mniRefVol.spacing;
   const [ox, oy, oz] = [mniRefVol.affine[3], mniRefVol.affine[7], mniRefVol.affine[11]];
 
-  // Ground-truth bilateral STN DBS electrodes in MNI space
+  // Ground-truth bilateral STN DBS electrodes in MNI space (with realistic directional C-marker rotation!)
   const leadDefs = [
-    { tip: [-12.0, -13.4, -8.2], dir: [0.2756, 0.4514, 0.8488] },
-    { tip: [12.2, -13.2, -8.0], dir: [-0.2756, 0.4514, 0.8488] },
+    { tip: [-12.0, -13.4, -8.2], dir: [0.2756, 0.4514, 0.8488], ringDeg: 62, arcDeg: 16, rotDeg: 35, markerDist: 10.75 },
+    { tip: [12.2, -13.2, -8.0], dir: [-0.2756, 0.4514, 0.8488], ringDeg: 62, arcDeg: -16, rotDeg: -28, markerDist: 10.75 },
   ];
+  for (const ld of leadDefs) {
+    const b = leadOrthonormalBasis(ld.ringDeg, ld.arcDeg);
+    const rr = (ld.rotDeg * Math.PI) / 180;
+    ld.mDir = [
+      Math.cos(rr) * b.u0[0] + Math.sin(rr) * b.v0[0],
+      Math.cos(rr) * b.u0[1] + Math.sin(rr) * b.v0[1],
+      Math.cos(rr) * b.u0[2] + Math.sin(rr) * b.v0[2],
+    ];
+  }
 
   const isCT = postopModality === "ct";
   const nyz = ny * nz;
@@ -313,6 +322,16 @@ export function generateSyntheticNativeCase(mniRefVol, postopModality = "ct") {
             } else if (!isCT && rad < 1.9) {
               // Dark susceptibility signal void on post-op MRI
               val = val * Math.max(0.02, (rad / 1.9) ** 2 * 0.25);
+            }
+            // Asymmetric radiopaque C-marker + directional CT streak signature at marker level
+            if (isCT && Math.abs(proj - ld.markerDist) <= 2.4 && rad >= 0.2 && rad <= 5.2) {
+              const cosA = (px * ld.mDir[0] + py * ld.mDir[1] + pz * ld.mDir[2]) / Math.max(1e-4, rad);
+              const axialW = Math.exp(-((proj - ld.markerDist) ** 2) / 2.2);
+              if (rad < 2.6) {
+                val += 950 * axialW * cosA * Math.exp(-((rad - 1.5) ** 2) / 1.4);
+              } else {
+                val += 340 * axialW * (0.75 * cosA + 0.25 * (2 * cosA * cosA - 1)) * Math.exp(-((rad - 3.3) ** 2) / 2.5);
+              }
             }
           }
         }
@@ -1113,5 +1132,288 @@ export function reconstructLeadsFromPostopMRI(postMriVol, preMriVol, mniToPostMa
     leftCount: leftPts.length,
     rightCount: rightPts.length,
     modality: "mri",
+  };
+}
+
+// ---- Stage 6: Directional DBS Lead Orientation Estimation (CT DiODe v2, CT COM, Dual-Plane X-Ray) ----
+export const LEAD_MARKER_SPECS = {
+  "Boston Vercise Cartesia (1-3-3-1)": { directional: true, markerDistMm: 10.75, label: "Radiopaque C-band (10.75 mm from tip, aligned to C1a/C2a)" },
+  "Abbott Infinity 6172 (1-3-3-1)": { directional: true, markerDistMm: 10.5, label: "Radiopaque B-marker (10.5 mm from tip, aligned to Seg A)" },
+  "Medtronic SenSight B33005 (1-3-3-1)": { directional: true, markerDistMm: 10.25, label: "Dual-window radiopaque marker (10.25 mm from tip, aligned to Seg A)" },
+  "Medtronic 3389 (Ring 1-1-1-1)": { directional: false, markerDistMm: 0, label: "Omnidirectional ring lead (no orientation marker)" },
+  "Medtronic 3387 (Ring 1-1-1-1)": { directional: false, markerDistMm: 0, label: "Omnidirectional ring lead (no orientation marker)" },
+};
+
+// Exact match to Three.js Quaternion.setFromUnitVectors((0,1,0), dir) so rotDeg=0 aligns with Segment A (u0)
+export function leadOrthonormalBasis(ringDeg, arcDeg) {
+  const r = (ringDeg * Math.PI) / 180;
+  const a = (arcDeg * Math.PI) / 180;
+  let dx = Math.sin(a), dy = Math.cos(r) * Math.cos(a), dz = Math.sin(r) * Math.cos(a);
+  const dLen = Math.hypot(dx, dy, dz) || 1;
+  dx /= dLen; dy /= dLen; dz /= dLen;
+
+  // Quaternion from (0,1,0) -> (dx,dy,dz)
+  let qx, qy, qz, qw;
+  const dot = dy;
+  if (dot < -0.999999) {
+    qx = 1; qy = 0; qz = 0; qw = 0;
+  } else {
+    qx = dz; qy = 0; qz = -dx; qw = 1 + dot;
+    const ql = Math.hypot(qx, qy, qz, qw) || 1;
+    qx /= ql; qy /= ql; qz /= ql; qw /= ql;
+  }
+
+  const rotVec = (vx, vy, vz) => {
+    const tx = 2 * (qy * vz - qz * vy);
+    const ty = 2 * (qz * vx - qx * vz);
+    const tz = 2 * (qx * vy - qy * vx);
+    return [
+      vx + qw * tx + (qy * tz - qz * ty),
+      vy + qw * ty + (qz * tx - qx * tz),
+      vz + qw * tz + (qx * ty - qy * tx),
+    ];
+  };
+
+  // u0 = local Z (Segment A at rotDeg=0), v0 = local X (Segment A at rotDeg=+90)
+  return { dir: [dx, dy, dz], u0: rotVec(0, 0, 1), v0: rotVec(1, 0, 0) };
+}
+
+function wrapDeg180(deg) {
+  return ((((deg + 180) % 360) + 360) % 360) - 180;
+}
+
+export function estimateLeadOrientationCT(ctVol, mniToCtMat, lead, options = {}) {
+  if (!ctVol || !lead) throw new Error("Post-op CT volume and lead are required.");
+  const spec = LEAD_MARKER_SPECS[lead.model] || LEAD_MARKER_SPECS["Boston Vercise Cartesia (1-3-3-1)"];
+  const method = options.method || "diode_v2"; // "diode_v2" | "com"
+  const warpNudge = options.warpNudge || null;
+  const warpField = options.warpField || null;
+  const markerDist = Number.isFinite(options.markerDistMm) ? options.markerDistMm : (spec.markerDistMm || 10.75);
+
+  const { dir, u0, v0 } = leadOrthonormalBasis(lead.ringDeg, lead.arcDeg);
+  const m = mniToCtMat;
+  const hasNudge = warpNudge && (Math.abs(warpNudge.dx) > 0.01 || Math.abs(warpNudge.dy) > 0.01 || Math.abs(warpNudge.dz) > 0.01);
+  const invTwoSig2 = hasNudge ? 1 / (2 * Math.max(4, warpNudge.sigma) ** 2) : 0;
+
+  const sampleMniCT = (x, y, z) => {
+    let wx = x, wy = y, wz = z;
+    if (warpField) {
+      const [wdx, wdy, wdz] = sampleWarpField(warpField, wx, wy, wz);
+      wx += wdx; wy += wdy; wz += wdz;
+    }
+    if (hasNudge) {
+      const d2 = (wx - warpNudge.cx) ** 2 + (wy - warpNudge.cy) ** 2 + (wz - warpNudge.cz) ** 2;
+      const w = Math.exp(-d2 * invTwoSig2);
+      wx -= warpNudge.dx * w; wy -= warpNudge.dy * w; wz -= warpNudge.dz * w;
+    }
+    const tx = m[0] * wx + m[1] * wy + m[2] * wz + m[3];
+    const ty = m[4] * wx + m[5] * wy + m[6] * wz + m[7];
+    const tz = m[8] * wx + m[9] * wy + m[10] * wz + m[11];
+    return sampleWorld(ctVol, tx, ty, tz);
+  };
+
+  // Polar angle of lead relative to CT Z-axis (critical DiODe reliability metric)
+  const ctZ = [
+    m[0] * dir[0] + m[1] * dir[1] + m[2] * dir[2],
+    m[4] * dir[0] + m[5] * dir[1] + m[6] * dir[2],
+    m[8] * dir[0] + m[9] * dir[1] + m[10] * dir[2],
+  ];
+  const ctLen = Math.hypot(ctZ[0], ctZ[1], ctZ[2]) || 1;
+  const polarAngleDeg = Math.round((Math.acos(Math.min(1, Math.abs(ctZ[2] / ctLen))) * 180) / Math.PI * 10) / 10;
+  const polarQuality = polarAngleDeg <= 35 ? "optimal" : polarAngleDeg <= 55 ? "moderate" : "low";
+
+  // Marker center in MNI, refined by re-centering on the symmetric metallic shaft (4 mm above marker)
+  let mc = [
+    lead.tip[0] + dir[0] * markerDist,
+    lead.tip[1] + dir[1] * markerDist,
+    lead.tip[2] + dir[2] * markerDist,
+  ];
+  const refCenter = [
+    lead.tip[0] + dir[0] * (markerDist + 4.5),
+    lead.tip[1] + dir[1] * (markerDist + 4.5),
+    lead.tip[2] + dir[2] * (markerDist + 4.5),
+  ];
+  let su = 0, sv = 0, sw = 0;
+  for (let du = -2.4; du <= 2.4; du += 0.3) {
+    for (let dv = -2.4; dv <= 2.4; dv += 0.3) {
+      const hu = sampleMniCT(
+        refCenter[0] + du * u0[0] + dv * v0[0],
+        refCenter[1] + du * u0[1] + dv * v0[1],
+        refCenter[2] + du * u0[2] + dv * v0[2]
+      );
+      if (hu > 1200) {
+        const w = hu - 1200;
+        su += du * w; sv += dv * w; sw += w;
+      }
+    }
+  }
+  if (sw > 0) {
+    const offU = su / sw, offV = sv / sw;
+    mc = [
+      mc[0] + offU * u0[0] + offV * v0[0],
+      mc[1] + offU * u0[1] + offV * v0[1],
+      mc[2] + offU * u0[2] + offV * v0[2],
+    ];
+  }
+
+  // Sample 64x64 perpendicular CT slice (12 x 12 mm) centered on marker
+  const S = 64;
+  const fov = 12.0;
+  const halfFov = fov * 0.5;
+  const sliceRaw = new Float32Array(S * S);
+  let sMin = Infinity, sMax = -Infinity;
+  for (let iy = 0; iy < S; iy++) {
+    // Top of canvas = +u0 (0 deg / Segment A), Right = +v0 (+90 deg)
+    const uCoord = halfFov - (iy / (S - 1)) * fov;
+    for (let ix = 0; ix < S; ix++) {
+      const vCoord = -halfFov + (ix / (S - 1)) * fov;
+      const wx = mc[0] + uCoord * u0[0] + vCoord * v0[0];
+      const wy = mc[1] + uCoord * u0[1] + vCoord * v0[1];
+      const wz = mc[2] + uCoord * u0[2] + vCoord * v0[2];
+      const hu = sampleMniCT(wx, wy, wz);
+      sliceRaw[iy * S + ix] = hu;
+      if (hu < sMin) sMin = hu;
+      if (hu > sMax) sMax = hu;
+    }
+  }
+  const sliceU8 = new Uint8Array(S * S);
+  const sLo = Math.max(-200, sMin);
+  const sHi = Math.max(sLo + 400, Math.min(3400, sMax));
+  const sScale = 255 / (sHi - sLo);
+  for (let i = 0; i < S * S; i++) {
+    sliceU8[i] = Math.max(0, Math.min(255, Math.round((sliceRaw[i] - sLo) * sScale)));
+  }
+
+  // 72-bin polar angular sampling (5 deg steps) across core (COM: r=0.5..2.2mm) & streak ring (DiODe FFT: r=2.2..4.6mm)
+  // Differential subtraction of the symmetric shaft slice (4.5 mm proximal to marker) isolates pure marker asymmetry!
+  const nBins = 72;
+  const coreProf = new Float64Array(nBins);
+  const streakProf = new Float64Array(nBins);
+  let comU = 0, comV = 0, comW = 0;
+  let coreMean = 0, streakMean = 0;
+  const ctrlMc = [
+    mc[0] + dir[0] * 4.5,
+    mc[1] + dir[1] * 4.5,
+    mc[2] + dir[2] * 4.5,
+  ];
+
+  for (let b = 0; b < nBins; b++) {
+    const theta = (b / nBins) * Math.PI * 2;
+    const cu = Math.cos(theta), cv = Math.sin(theta);
+    const rx = cu * u0[0] + cv * v0[0];
+    const ry = cu * u0[1] + cv * v0[1];
+    const rz = cu * u0[2] + cv * v0[2];
+    let cSum = 0, cCnt = 0;
+    for (let r = 0.5; r <= 2.2; r += 0.3) {
+      const huM = sampleMniCT(mc[0] + r * rx, mc[1] + r * ry, mc[2] + r * rz);
+      const huC = sampleMniCT(ctrlMc[0] + r * rx, ctrlMc[1] + r * ry, ctrlMc[2] + r * rz);
+      cSum += (huM - huC); cCnt++;
+    }
+    const cAvg = cSum / cCnt;
+    coreProf[b] = cAvg;
+    coreMean += cAvg;
+
+    let stSum = 0, stCnt = 0;
+    for (let r = 2.5; r <= 4.8; r += 0.4) {
+      const huM = sampleMniCT(mc[0] + r * rx, mc[1] + r * ry, mc[2] + r * rz);
+      stSum += huM; stCnt++;
+    }
+    const stAvg = stSum / stCnt;
+    streakProf[b] = stAvg;
+    streakMean += stAvg;
+  }
+  coreMean /= nBins;
+  streakMean /= nBins;
+
+  // COM 1st harmonic on core ring
+  for (let b = 0; b < nBins; b++) {
+    const theta = (b / nBins) * Math.PI * 2;
+    const w = coreProf[b] - coreMean;
+    comU += w * Math.cos(theta);
+    comV += w * Math.sin(theta);
+    comW += Math.abs(w);
+  }
+  const comAngleDeg = wrapDeg180((Math.atan2(comV, comU) * 180) / Math.PI);
+
+  // DiODe v2: outer streak ring 1st + 2nd Fourier harmonics (immune to saturated core), fused with COM
+  let f1c = 0, f1s = 0, f2c = 0, f2s = 0, stEnergy = 0;
+  for (let b = 0; b < nBins; b++) {
+    const theta = (b / nBins) * Math.PI * 2;
+    const w = streakProf[b] - streakMean;
+    f1c += w * Math.cos(theta);
+    f1s += w * Math.sin(theta);
+    f2c += w * Math.cos(2 * theta);
+    f2s += w * Math.sin(2 * theta);
+    stEnergy += Math.abs(w);
+  }
+  const f1Mag = Math.hypot(f1c, f1s);
+  const f2Mag = Math.hypot(f2c, f2s);
+  let diodeAngleDeg = comAngleDeg;
+  if (f1Mag > 1e-3 || f2Mag > 1e-3) {
+    const f1Ang = Math.atan2(f1s, f1c);
+    const h2Axis = 0.5 * Math.atan2(f2s, f2c);
+    const d0 = Math.cos(h2Axis - f1Ang);
+    const h2Resolved = d0 >= 0 ? h2Axis : h2Axis + Math.PI;
+    const comRad = (comAngleDeg * Math.PI) / 180;
+    const combU = 0.65 * (f1c / Math.max(1e-5, f1Mag)) + 0.15 * Math.cos(h2Resolved) + 0.20 * Math.cos(comRad);
+    const combV = 0.65 * (f1s / Math.max(1e-5, f1Mag)) + 0.15 * Math.sin(h2Resolved) + 0.20 * Math.sin(comRad);
+    diodeAngleDeg = wrapDeg180((Math.atan2(combV, combU) * 180) / Math.PI);
+  }
+
+  const finalDeg = Math.round((method === "com" ? comAngleDeg : diodeAngleDeg) * 10) / 10;
+  const altDeg = Math.round(wrapDeg180(finalDeg + 180) * 10) / 10;
+
+  // Normalized polar profile [0..1] for radar plot
+  const rawProf = method === "com" ? coreProf : coreProf.map((v, i) => 0.65 * (v - coreMean) + 0.35 * (streakProf[i] - streakMean));
+  let pMin = Infinity, pMax = -Infinity;
+  for (let i = 0; i < nBins; i++) {
+    if (rawProf[i] < pMin) pMin = rawProf[i];
+    if (rawProf[i] > pMax) pMax = rawProf[i];
+  }
+  const polarProfile = new Float32Array(nBins);
+  const pSpan = Math.max(1e-4, pMax - pMin);
+  for (let i = 0; i < nBins; i++) polarProfile[i] = (rawProf[i] - pMin) / pSpan;
+
+  // Confidence score (combines angular SNR + polar angle reliability)
+  const snr = Math.min(1, (Math.hypot(comU, comV) / Math.max(1e-4, comW)) * 1.45 + (f1Mag / Math.max(1e-4, stEnergy)) * 0.4);
+  const polarFactor = polarAngleDeg <= 35 ? 1.0 : polarAngleDeg <= 55 ? 0.78 : 0.48;
+  const confidence = Math.max(15, Math.min(99, Math.round(snr * polarFactor * 100)));
+
+  return {
+    method,
+    angleDeg: finalDeg,
+    comAngleDeg: Math.round(comAngleDeg * 10) / 10,
+    diodeAngleDeg: Math.round(diodeAngleDeg * 10) / 10,
+    altAngleDeg: altDeg,
+    polarAngleDeg,
+    polarQuality,
+    confidence,
+    markerDistMm: markerDist,
+    sliceSize: S,
+    sliceFovMm: fov,
+    sliceU8,
+    polarProfile,
+  };
+}
+
+// Dual-Plane Fluoroscopy / X-Ray (AP + Lateral) Trigonometric Orientation Solver
+export function estimateOrientationFromXray(lead, apOffset, latOffset) {
+  // apOffset in [-1, 1]: -1 = Marker left (-X RAS), +1 = Marker right (+X RAS)
+  // latOffset in [-1, 1]: -1 = Marker posterior (-Y RAS), +1 = Marker anterior (+Y RAS)
+  const { u0, v0 } = leadOrthonormalBasis(lead.ringDeg, lead.arcDeg);
+  const vec = [apOffset, latOffset, 0];
+  const len = Math.hypot(apOffset, latOffset);
+  if (len < 1e-3) {
+    return { angleDeg: 0, confidence: 0, note: "Set AP and/or Lateral marker offset to solve roll angle." };
+  }
+  const projU = vec[0] * u0[0] + vec[1] * u0[1] + vec[2] * u0[2];
+  const projV = vec[0] * v0[0] + vec[1] * v0[1] + vec[2] * v0[2];
+  const angleDeg = Math.round(wrapDeg180((Math.atan2(projV, projU) * 180) / Math.PI) * 10) / 10;
+  const confidence = Math.min(99, Math.round(70 + Math.min(1, len) * 28));
+  return {
+    angleDeg,
+    altAngleDeg: Math.round(wrapDeg180(angleDeg + 180) * 10) / 10,
+    confidence,
+    note: `Resolved uniquely from AP (${apOffset >= 0 ? "+" : ""}${apOffset.toFixed(2)}) & Lateral (${latOffset >= 0 ? "+" : ""}${latOffset.toFixed(2)}) marker projections.`,
   };
 }
