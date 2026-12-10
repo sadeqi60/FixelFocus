@@ -4,12 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Focus on Fixel — Native-to-MNI DBS Localization &amp; Connectomics</title>
-  <link rel="stylesheet" href="./focus_fixel_app/static/focus_fixel_widget.css?v=5" />
+  <link rel="stylesheet" href="./focus_fixel_app/static/focus_fixel_widget.css?v=6" />
   <style>
     html, body {
       margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
       background: #040b1d;
-      font-family: "Source Sans 3", "Helvetica Neue", Helvetica, Arial, sans-serif;
+      font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
     }
     #app { width: 100vw; height: 100vh; }
     #app .fdbs-root { height: 100vh !important; border-radius: 0 !important; border: none !important; }
@@ -20,7 +20,7 @@
       color: #f8fafc; z-index: 999; transition: opacity 0.35s ease;
     }
     .ff-loader.done { opacity: 0; pointer-events: none; }
-    .ff-loader-title { font-family: "Playfair Display", Georgia, serif; font-size: 32px; font-weight: 800; }
+    .ff-loader-title { font-family: "Newsreader", Georgia, serif; font-size: 32px; font-weight: 700; letter-spacing: -0.015em; }
     .ff-loader-sub { font-size: 15px; color: #c4d7f2; }
     .ff-bar-wrap {
       width: 340px; height: 7px; border-radius: 999px;
@@ -43,7 +43,7 @@
   <div id="app"></div>
 
   <script type="module">
-    import widget from "./focus_fixel_app/static/focus_fixel_widget.js?v=5";
+    import widget from "./focus_fixel_app/static/focus_fixel_widget.js?v=6";
 
     const statusEl = document.getElementById("ff-status");
     const barEl = document.getElementById("ff-bar");

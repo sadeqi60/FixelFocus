@@ -2147,7 +2147,7 @@ function render({ model, el }) {
         `    <rect x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${cardW.toFixed(1)}" height="${cardH.toFixed(1)}" rx="12" ry="12" fill="${tintFill}" stroke="${ann.color}" stroke-width="1.5" />\n` +
         `    <line x1="${(cx + 12).toFixed(1)}" y1="${(cy + 1).toFixed(1)}" x2="${(cx + cardW - 12).toFixed(1)}" y2="${(cy + 1).toFixed(1)}" stroke="rgba(255,255,255,0.28)" stroke-width="1" />\n` +
         `    <circle cx="${(cx + 14).toFixed(1)}" cy="${(cy + cardH * 0.5).toFixed(1)}" r="4" fill="${ann.color}" />\n` +
-        `    <text x="${(cx + 24).toFixed(1)}" y="${(cy + cardH * 0.5 + ann.fontSize * 0.34).toFixed(1)}" fill="${textFill}" font-family="Source Sans 3, Helvetica, Arial, sans-serif" font-size="${ann.fontSize}" font-weight="600">${escXml(ann.text)}</text>\n` +
+        `    <text x="${(cx + 24).toFixed(1)}" y="${(cy + cardH * 0.5 + ann.fontSize * 0.34).toFixed(1)}" fill="${textFill}" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="${ann.fontSize}" font-weight="600">${escXml(ann.text)}</text>\n` +
         `  </g>`
       );
     }
@@ -2308,8 +2308,8 @@ function render({ model, el }) {
       ctx.fillStyle = ann.color;
       ctx.fill();
 
-      // Label text
-      ctx.font = `600 ${ann.fontSize}px "Source Sans 3", Helvetica, Arial, sans-serif`;
+      // Label text (Nature figure house font: Helvetica Neue / Arial)
+      ctx.font = `600 ${ann.fontSize}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
       ctx.fillStyle = isLight ? "#081536" : "#f8fafc";
       ctx.textBaseline = "middle";
       ctx.fillText(ann.text, cx + 24, cy + cardH * 0.5, cardW - 32);
@@ -2338,16 +2338,16 @@ function render({ model, el }) {
     doc.setFillColor(250, 70, 22);
     doc.rect(0, 24, 210, 2.2, "F");
     doc.setTextColor(255, 255, 255);
-    doc.setFont("times", "bold");
+    doc.setFont("helvetica", "bold");
     doc.setFontSize(18);
     doc.text("Focus on Fixel", 14, 12);
-    doc.setFont("times", "italic");
-    doc.setFontSize(10);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9.5);
     doc.text("Subcortical Localization & Connectomics  |  Friedrich et al., Neuron (2027)  |  doi:10.1016/j.neuron.2026.11.003", 14, 19);
 
     doc.setTextColor(20, 30, 55);
-    doc.setFont("times", "normal");
-    doc.setFontSize(9.5);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
     doc.text(`Target Preset: ${presetSel.value}     |     Generated: ${new Date().toLocaleString()}`, 14, 33);
 
     const aspect = (renderer.domElement.width || 16) / (renderer.domElement.height || 9);
@@ -2359,8 +2359,8 @@ function render({ model, el }) {
     doc.rect(14, 37, w3d, h3d);
 
     let y = 37 + h3d + 6;
-    doc.setFont("times", "bold");
-    doc.setFontSize(11);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10.5);
     doc.setTextColor(0, 33, 165);
     doc.text("7T Ex Vivo / Patient MNI Tri-Planar Slices", 14, y);
     y += 3;
@@ -2368,7 +2368,7 @@ function render({ model, el }) {
     doc.addImage(imgAx, "PNG", 14, y, sw, sh);
     doc.addImage(imgCor, "PNG", 76, y, sw, sh);
     doc.addImage(imgSag, "PNG", 138, y, sw, sh);
-    doc.setFont("times", "italic");
+    doc.setFont("helvetica", "oblique");
     doc.setFontSize(8.5);
     doc.setTextColor(50, 65, 95);
     doc.text(`Axial z = ${slicePos.z.toFixed(1)} mm`, 14, y + sh + 4);
@@ -2376,13 +2376,13 @@ function render({ model, el }) {
     doc.text(`Sagittal x = ${slicePos.x.toFixed(1)} mm`, 138, y + sh + 4);
     y += sh + 10;
 
-    doc.setFont("times", "bold");
-    doc.setFontSize(11);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10.5);
     doc.setTextColor(0, 33, 165);
     doc.text("1. DBS Electrode & Stimulation Parameters", 14, y);
     y += 5;
-    doc.setFont("times", "normal");
-    doc.setFontSize(9);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8.5);
     doc.setTextColor(15, 23, 42);
     for (const l of leads) {
       if (!l.enabled) continue;
@@ -2399,23 +2399,23 @@ function render({ model, el }) {
     doc.setFillColor(0, 33, 165);
     doc.rect(0, 0, 210, 12, "F");
     doc.setTextColor(255, 255, 255);
-    doc.setFont("times", "bold");
-    doc.setFontSize(11);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10.5);
     doc.text("Focus on Fixel — Quantitative Localization & Connectomics", 14, 8);
 
     let y2 = 22;
     doc.setTextColor(0, 33, 165);
-    doc.setFontSize(12);
+    doc.setFontSize(11.5);
     doc.text("2. VTA Anatomical Localization (FOCUS 100 um Nuclei)", 14, y2);
     y2 += 6;
-    doc.setFont("times", "bold");
-    doc.setFontSize(9.5);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9);
     doc.setTextColor(15, 23, 42);
     doc.text("Code", 14, y2); doc.text("Structure Name", 34, y2); doc.text("Hemi", 112, y2);
     doc.text("% VTA", 130, y2); doc.text("Overlap (mm3)", 150, y2); doc.text("Dist (mm)", 180, y2);
     doc.line(14, y2 + 1.5, 196, y2 + 1.5);
     y2 += 6;
-    doc.setFont("times", "normal");
+    doc.setFont("helvetica", "normal");
     for (const o of lastOverlaps.slice(0, 18)) {
       doc.text(o.code, 14, y2); doc.text(o.name.slice(0, 42), 34, y2); doc.text(o.hemi, 112, y2);
       doc.text(`${o.vtaPct}%`, 130, y2); doc.text(`${o.overlapMm3}`, 150, y2); doc.text(`${o.distMm}`, 180, y2);
@@ -2423,17 +2423,17 @@ function render({ model, el }) {
     }
 
     y2 += 8;
-    doc.setFont("times", "bold");
-    doc.setFontSize(12);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(11.5);
     doc.setTextColor(250, 70, 22);
     doc.text("3. Connectomic Fiber Filtering (Recruited FOCUS Pathways)", 14, y2);
     y2 += 6;
-    doc.setFontSize(9.5);
+    doc.setFontSize(9);
     doc.setTextColor(15, 23, 42);
     doc.text("Pathway", 14, y2); doc.text("Circuit Group", 95, y2); doc.text("Hemi", 150, y2); doc.text("% Recruited", 166, y2);
     doc.line(14, y2 + 1.5, 196, y2 + 1.5);
     y2 += 6;
-    doc.setFont("times", "normal");
+    doc.setFont("helvetica", "normal");
     for (const h of lastTractHits.slice(0, 22)) {
       if (y2 > 280) break;
       doc.text(h.name.slice(0, 44), 14, y2); doc.text(h.group.slice(0, 28), 95, y2);
