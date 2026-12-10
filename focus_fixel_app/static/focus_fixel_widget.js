@@ -1,6 +1,5 @@
 import * as THREE from "https://esm.sh/three@0.170.0";
 import { OrbitControls } from "https://esm.sh/three@0.170.0/examples/jsm/controls/OrbitControls.js";
-import { TransformControls } from "https://esm.sh/three@0.170.0/examples/jsm/controls/TransformControls.js";
 import {
   buildMniRefVolume,
   coregisterCTtoMRI,
@@ -353,7 +352,7 @@ function render({ model, el }) {
               <span class="fdbs-hud-sep"></span>
               <button class="fdbs-hud-chip active" id="fdbs-brain-toggle" title="Toggle Translucent Whole-Brain Surface">Brain Shell</button>
               <button class="fdbs-hud-chip" id="fdbs-annotate-mode" title="Click any nucleus or lead (or Alt+Click) to add a glassy editable annotation">Annotate</button>
-              <button class="fdbs-hud-chip" id="fdbs-drag-mode" title="Click a lead to attach the 3D Translate/Rotate Gizmo">Lead Gizmo</button>
+              <button class="fdbs-hud-chip" id="fdbs-drag-mode" title="Click a lead to show Tip & Entry trajectory handles">Adjust Lead</button>
             </div>
           </div>
 
@@ -362,9 +361,11 @@ function render({ model, el }) {
           </div>
 
           <div class="fdbs-gizmo-bar" id="fdbs-gizmo-bar">
-            <span id="fdbs-gizmo-label" style="font-size:13px;font-weight:700;padding:0 6px;">Lead Gizmo</span>
-            <button class="fdbs-hud-chip active" id="fdbs-gz-trans" title="Shortcut: T">Move (T)</button>
-            <button class="fdbs-hud-chip" id="fdbs-gz-rot" title="Shortcut: R">Rotate (R)</button>
+            <span id="fdbs-gizmo-label" style="font-size:13px;font-weight:700;padding:0 6px;">Lead</span>
+            <span style="font-size:12px;color:var(--muted);padding:0 4px;">Drag 🟠 Tip/Shaft to move · 🔵 Top sphere to tilt</span>
+            <span class="fdbs-hud-sep"></span>
+            <button class="fdbs-hud-chip" id="fdbs-spin-ccw" title="Spin directional contacts -15°">⟲ −15°</button>
+            <button class="fdbs-hud-chip" id="fdbs-spin-cw" title="Spin directional contacts +15°">⟳ +15°</button>
             <button class="fdbs-hud-chip" id="fdbs-gz-done" title="Shortcut: Esc">Done</button>
           </div>
 
@@ -510,90 +511,75 @@ function render({ model, el }) {
   controls.dampingFactor = 0.08;
   controls.target.set(0, -13, -6);
 
-  // ---- Flexible 6-DOF 3D Lead Transform Gizmo (Translate & Rotate) ----
-  const leadPivot = new THREE.Object3D();
-  scene.add(leadPivot);
-  const transformControls = new TransformControls(camera, renderer.domElement);
-  transformControls.setSize(0.75);
-  transformControls.setSpace("world");
-  const gizmoHelper = typeof transformControls.getHelper === "function" ? transformControls.getHelper() : transformControls;
-  scene.add(gizmoHelper);
+  // ---- Intuitive Neurosurgical 2-Handle Stereotactic Lead Manipulator ----
+  // Distal Tip Handle (orange): drag freely in 3D to shift lead tip/whole lead
+  // Proximal Entry Handle (blue): drag freely in 3D to tilt/pivot trajectory around locked tip
+  const gizmoGroup = new THREE.Group();
+  scene.add(gizmoGroup);
   const gizmoBar = root.querySelector("#fdbs-gizmo-bar");
   const gizmoLabel = root.querySelector("#fdbs-gizmo-label");
-  let syncingPivot = false;
+  let handleMeshes = [];
 
-  function syncPivotToLead(lIdx) {
-    if (lIdx < 0 || !leads[lIdx]) return;
-    syncingPivot = true;
-    const l = leads[lIdx];
-    const { quat } = leadBasis(l.ringDeg, l.arcDeg, l.rotDeg || 0);
-    leadPivot.position.set(l.tip[0], l.tip[1], l.tip[2]);
-    leadPivot.quaternion.copy(quat);
-    syncingPivot = false;
+  function rebuildStereotacticHandles() {
+    while (gizmoGroup.children.length > 0) {
+      const ch = gizmoGroup.children.pop();
+      if (ch.geometry) ch.geometry.dispose();
+      if (ch.material) ch.material.dispose();
+    }
+    handleMeshes = [];
+    if (gizmoLeadIdx < 0 || !leads[gizmoLeadIdx] || !leads[gizmoLeadIdx].enabled) return;
+
+    const lead = leads[gizmoLeadIdx];
+    const { dir } = leadBasis(lead.ringDeg, lead.arcDeg, lead.rotDeg || 0);
+    const tipP = new THREE.Vector3(...lead.tip);
+    const entryP = tipP.clone().addScaledVector(dir, 28);
+
+    // 1. Distal Target Tip Handle (glowing UF Orange sphere + halo ring)
+    const tipGeo = new THREE.SphereGeometry(1.45, 22, 16);
+    const tipMat = new THREE.MeshPhongMaterial({
+      color: 0xfa4616, emissive: 0xfa4616, emissiveIntensity: 0.65,
+      transparent: true, opacity: 0.82, shininess: 110,
+    });
+    const tipHandle = new THREE.Mesh(tipGeo, tipMat);
+    tipHandle.position.copy(tipP);
+    tipHandle.userData = { kind: "handle-tip", leadIdx: gizmoLeadIdx };
+    gizmoGroup.add(tipHandle);
+    handleMeshes.push(tipHandle);
+
+    // 2. Proximal Entry Trajectory Handle (glowing UF Blue/Sky sphere — tilts around tip!)
+    const entGeo = new THREE.SphereGeometry(1.6, 22, 16);
+    const entMat = new THREE.MeshPhongMaterial({
+      color: 0x38bdf8, emissive: 0x0021a5, emissiveIntensity: 0.75,
+      transparent: true, opacity: 0.88, shininess: 110,
+    });
+    const entHandle = new THREE.Mesh(entGeo, entMat);
+    entHandle.position.copy(entryP);
+    entHandle.userData = { kind: "handle-entry", leadIdx: gizmoLeadIdx };
+    gizmoGroup.add(entHandle);
+    handleMeshes.push(entHandle);
   }
 
-  function attachGizmoToLead(lIdx, mode = gizmoMode) {
+  function attachGizmoToLead(lIdx) {
     if (lIdx < 0 || !leads[lIdx] || !leads[lIdx].enabled) {
       detachGizmo();
       return;
     }
     gizmoLeadIdx = lIdx;
     activeLeadIdx = lIdx;
-    gizmoMode = mode;
-    syncPivotToLead(lIdx);
-    transformControls.setMode(mode);
-    transformControls.attach(leadPivot);
-    gizmoBar.classList.add("active");
-    gizmoLabel.textContent = `${leads[lIdx].label} · ${mode === "translate" ? "Move" : "Rotate"}`;
-    root.querySelector("#fdbs-gz-trans").classList.toggle("active", mode === "translate");
-    root.querySelector("#fdbs-gz-rot").classList.toggle("active", mode === "rotate");
-    root.querySelector("#fdbs-drag-mode").classList.add("active");
     dragLeadMode = true;
+    rebuildStereotacticHandles();
+    gizmoBar.classList.add("active");
+    gizmoLabel.textContent = `${leads[lIdx].label}`;
+    root.querySelector("#fdbs-drag-mode").classList.add("active");
   }
 
   function detachGizmo() {
     gizmoLeadIdx = -1;
     dragLeadMode = false;
-    transformControls.detach();
+    rebuildStereotacticHandles();
     gizmoBar.classList.remove("active");
     root.querySelector("#fdbs-drag-mode").classList.remove("active");
   }
-
-  transformControls.addEventListener("dragging-changed", (event) => {
-    controls.enabled = !event.value;
-    if (!event.value && gizmoLeadIdx >= 0) renderSidebar();
-  });
-
-  transformControls.addEventListener("objectChange", () => {
-    if (syncingPivot || gizmoLeadIdx < 0 || !leads[gizmoLeadIdx]) return;
-    const lead = leads[gizmoLeadIdx];
-    if (gizmoMode === "translate") {
-      lead.tip = [
-        Math.round(Math.max(-35, Math.min(35, leadPivot.position.x)) * 10) / 10,
-        Math.round(Math.max(-38, Math.min(20, leadPivot.position.y)) * 10) / 10,
-        Math.round(Math.max(-25, Math.min(18, leadPivot.position.z)) * 10) / 10,
-      ];
-    } else {
-      const dir = new THREE.Vector3(0, 1, 0).applyQuaternion(leadPivot.quaternion).normalize();
-      if (dir.z < 0.08) { dir.z = 0.08; dir.normalize(); }
-      const arcDeg = Math.round((Math.asin(Math.max(-1, Math.min(1, dir.x))) * 180) / Math.PI);
-      const ringDeg = Math.round((Math.atan2(dir.z, dir.y) * 180) / Math.PI);
-      lead.arcDeg = Math.max(-45, Math.min(45, arcDeg));
-      lead.ringDeg = Math.max(20, Math.min(90, ringDeg));
-      // Extract axial spin rotation around shaft
-      const baseQ = leadBasis(lead.ringDeg, lead.arcDeg, 0).quat;
-      const deltaQ = leadPivot.quaternion.clone().multiply(baseQ.clone().invert());
-      const refX = new THREE.Vector3(1, 0, 0).applyQuaternion(baseQ);
-      const curX = new THREE.Vector3(1, 0, 0).applyQuaternion(leadPivot.quaternion);
-      const cross = new THREE.Vector3().crossVectors(refX, curX);
-      const sinA = cross.dot(dir);
-      const cosA = refX.dot(curX);
-      lead.rotDeg = Math.round((Math.atan2(sinA, cosA) * 180) / Math.PI);
-    }
-    const c = getActiveLeadCentroid(lead);
-    slicePos = { x: c[0], y: c[1], z: c[2] };
-    updateAll(true);
-  });
 
   // ---- Interactive 3D Glassy Annotations Engine ----
   const annLayer = root.querySelector("#fdbs-ann-layer");
@@ -1529,6 +1515,7 @@ function render({ model, el }) {
 
   function updateAll(syncToPython = false) {
     rebuildLeads3D();
+    rebuildStereotacticHandles();
     computeLocalizationAndConnectomics(syncToPython);
     updateMRISlices();
   }
@@ -2082,19 +2069,19 @@ function render({ model, el }) {
     const w = renderer.domElement.clientWidth || renderer.domElement.width || 1280;
     const h = renderer.domElement.clientHeight || renderer.domElement.height || 720;
 
-    // Hide tracts, FX & gizmo for clean transparent 3D atlas surface render
+    // Hide tracts, FX & handles for clean transparent 3D atlas surface render
     const prevTractsVis = tractsGroup.visible;
     const prevFxVis = fxGroup.visible;
-    const prevGizmoVis = gizmoHelper.visible;
+    const prevGizmoVis = gizmoGroup.visible;
     tractsGroup.visible = false;
     fxGroup.visible = false;
-    gizmoHelper.visible = false;
+    gizmoGroup.visible = false;
     renderer.setClearColor(0x000000, 0);
     renderer.render(scene, camera);
     const atlasPng = renderer.domElement.toDataURL("image/png");
     tractsGroup.visible = prevTractsVis;
     fxGroup.visible = prevFxVis;
-    gizmoHelper.visible = prevGizmoVis;
+    gizmoGroup.visible = prevGizmoVis;
     renderer.render(scene, camera);
 
     const tmpV = new THREE.Vector3();
@@ -2149,14 +2136,18 @@ function render({ model, el }) {
       const midX = (ax + ex) * 0.5;
       const isLight = root.dataset.theme === "light";
       const textFill = isLight ? "#081536" : "#f8fafc";
-      const boxFill = isLight ? "rgba(255, 255, 255, 0.90)" : "rgba(8, 20, 48, 0.84)";
+      const frostBase = isLight ? "rgba(255, 255, 255, 0.58)" : "rgba(10, 22, 52, 0.38)";
+      const tintFill = hexToRgba(ann.color, 0.24);
       annLayers.push(
         `  <g id="${ann.id}">\n` +
-        `    <path d="M ${ax.toFixed(1)} ${ay.toFixed(1)} C ${midX.toFixed(1)} ${ay.toFixed(1)}, ${midX.toFixed(1)} ${ey.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}" fill="none" stroke="${ann.color}" stroke-width="2.1" stroke-linecap="round" opacity="0.95" />\n` +
-        `    <circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="7" fill="none" stroke="${ann.color}" stroke-width="1.5" opacity="0.65" />\n` +
-        `    <circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="4" fill="${ann.color}" stroke="#ffffff" stroke-width="1.5" />\n` +
-        `    <rect x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${cardW.toFixed(1)}" height="${cardH.toFixed(1)}" rx="10" ry="10" fill="${boxFill}" stroke="${ann.color}" stroke-width="1.8" />\n` +
-        `    <text x="${(cx + 10).toFixed(1)}" y="${(cy + cardH * 0.5 + ann.fontSize * 0.34).toFixed(1)}" fill="${textFill}" font-family="Source Sans 3, Helvetica, Arial, sans-serif" font-size="${ann.fontSize}" font-weight="700">${escXml(ann.text)}</text>\n` +
+        `    <path d="M ${ax.toFixed(1)} ${ay.toFixed(1)} C ${midX.toFixed(1)} ${ay.toFixed(1)}, ${midX.toFixed(1)} ${ey.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}" fill="none" stroke="${ann.color}" stroke-width="1.9" stroke-linecap="round" opacity="0.92" />\n` +
+        `    <circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="7" fill="none" stroke="${ann.color}" stroke-width="1.4" opacity="0.55" />\n` +
+        `    <circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="3.8" fill="${ann.color}" stroke="#ffffff" stroke-width="1.4" />\n` +
+        `    <rect x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${cardW.toFixed(1)}" height="${cardH.toFixed(1)}" rx="12" ry="12" fill="${frostBase}" />\n` +
+        `    <rect x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${cardW.toFixed(1)}" height="${cardH.toFixed(1)}" rx="12" ry="12" fill="${tintFill}" stroke="${ann.color}" stroke-width="1.5" />\n` +
+        `    <line x1="${(cx + 12).toFixed(1)}" y1="${(cy + 1).toFixed(1)}" x2="${(cx + cardW - 12).toFixed(1)}" y2="${(cy + 1).toFixed(1)}" stroke="rgba(255,255,255,0.28)" stroke-width="1" />\n` +
+        `    <circle cx="${(cx + 14).toFixed(1)}" cy="${(cy + cardH * 0.5).toFixed(1)}" r="4" fill="${ann.color}" />\n` +
+        `    <text x="${(cx + 24).toFixed(1)}" y="${(cy + cardH * 0.5 + ann.fontSize * 0.34).toFixed(1)}" fill="${textFill}" font-family="Source Sans 3, Helvetica, Arial, sans-serif" font-size="${ann.fontSize}" font-weight="600">${escXml(ann.text)}</text>\n` +
         `  </g>`
       );
     }
@@ -2233,8 +2224,8 @@ function render({ model, el }) {
   }
 
   function captureAnnotated3DDataURL() {
-    const prevGizmoVis = gizmoHelper.visible;
-    gizmoHelper.visible = false;
+    const prevGizmoVis = gizmoGroup.visible;
+    gizmoGroup.visible = false;
     renderer.render(scene, camera);
     const w = renderer.domElement.clientWidth || 1280;
     const h = renderer.domElement.clientHeight || 720;
@@ -2294,24 +2285,38 @@ function render({ model, el }) {
       ctx.lineWidth = 1.4;
       ctx.stroke();
 
-      // Rounded callout card (high-contrast glassy fill readable on any background)
+      // Rounded glassy callout card matching exact main-panel region-tinted style
       ctx.beginPath();
-      ctx.roundRect(cx, cy, cardW, cardH, 10);
-      ctx.fillStyle = isLight ? "rgba(255, 255, 255, 0.90)" : "rgba(8, 20, 48, 0.84)";
+      ctx.roundRect(cx, cy, cardW, cardH, 12);
+      ctx.fillStyle = isLight ? "rgba(255, 255, 255, 0.58)" : "rgba(10, 22, 52, 0.38)";
+      ctx.fill();
+      ctx.fillStyle = hexToRgba(ann.color, 0.24);
       ctx.fill();
       ctx.strokeStyle = ann.color;
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 1.5;
       ctx.stroke();
+
+      // Top inner glass highlight + colored indicator dot
+      ctx.beginPath();
+      ctx.moveTo(cx + 12, cy + 1);
+      ctx.lineTo(cx + cardW - 12, cy + 1);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx + 14, cy + cardH * 0.5, 4, 0, Math.PI * 2);
+      ctx.fillStyle = ann.color;
+      ctx.fill();
 
       // Label text
       ctx.font = `600 ${ann.fontSize}px "Source Sans 3", Helvetica, Arial, sans-serif`;
       ctx.fillStyle = isLight ? "#081536" : "#f8fafc";
       ctx.textBaseline = "middle";
-      ctx.fillText(ann.text, cx + 10, cy + cardH * 0.5, cardW - 20);
+      ctx.fillText(ann.text, cx + 24, cy + cardH * 0.5, cardW - 32);
     }
     ctx.restore();
 
-    gizmoHelper.visible = prevGizmoVis;
+    gizmoGroup.visible = prevGizmoVis;
     renderer.render(scene, camera);
     return off.toDataURL("image/png");
   }
@@ -2486,6 +2491,7 @@ function render({ model, el }) {
   const dragIntersect = new THREE.Vector3();
   const dragOffset = new THREE.Vector3();
   let draggingLeadIdx = -1;
+  let draggingHandleKind = ""; // "handle-tip" | "handle-entry" | "lead-shaft"
   let pointerDownXY = [0, 0];
 
   function updateMouse(e) {
@@ -2499,11 +2505,31 @@ function render({ model, el }) {
     pointerDownXY = [e.clientX, e.clientY];
     updateMouse(e);
     raycaster.setFromCamera(mouse, camera);
+
+    // 1. Check stereotactic Tip / Entry handles first (highest priority!)
+    const handleHits = raycaster.intersectObjects(handleMeshes, false);
+    if (handleHits.length > 0) {
+      const ud = handleHits[0].object.userData;
+      draggingLeadIdx = ud.leadIdx;
+      draggingHandleKind = ud.kind;
+      activeLeadIdx = ud.leadIdx;
+      controls.enabled = false;
+      const camDir = new THREE.Vector3();
+      camera.getWorldDirection(camDir);
+      const anchor = handleHits[0].object.position.clone();
+      dragPlane.setFromNormalAndCoplanarPoint(camDir, anchor);
+      dragOffset.copy(anchor).sub(handleHits[0].point);
+      renderer.domElement.style.cursor = "grabbing";
+      return;
+    }
+
+    // 2. Direct drag on lead shaft when Adjust Lead handles are active (or Shift+Drag)
     const leadHits = raycaster.intersectObjects(interactiveLeadMeshes, false);
     if (leadHits.length > 0) {
       const ud = leadHits[0].object.userData;
-      if (ud.kind === "lead-shaft" && (dragLeadMode || e.shiftKey)) {
+      if (ud.kind === "lead-shaft" && (gizmoLeadIdx === ud.leadIdx || e.shiftKey)) {
         draggingLeadIdx = ud.leadIdx;
+        draggingHandleKind = "lead-shaft";
         activeLeadIdx = ud.leadIdx;
         controls.enabled = false;
         const camDir = new THREE.Vector3();
@@ -2522,17 +2548,44 @@ function render({ model, el }) {
 
     if (draggingLeadIdx >= 0) {
       if (raycaster.ray.intersectPlane(dragPlane, dragIntersect)) {
-        const newTip = dragIntersect.clone().add(dragOffset);
+        const pt = dragIntersect.clone().add(dragOffset);
         const lead = leads[draggingLeadIdx];
-        lead.tip = [
-          Math.round(Math.max(-35, Math.min(35, newTip.x)) * 10) / 10,
-          Math.round(Math.max(-38, Math.min(20, newTip.y)) * 10) / 10,
-          Math.round(Math.max(-25, Math.min(18, newTip.z)) * 10) / 10,
-        ];
+        if (draggingHandleKind === "handle-entry") {
+          // Pivot trajectory smoothly around locked distal tip!
+          const tipV = new THREE.Vector3(...lead.tip);
+          const dir = pt.clone().sub(tipV);
+          if (dir.length() > 3) {
+            dir.normalize();
+            if (dir.z < 0.12) { dir.z = 0.12; dir.normalize(); }
+            lead.arcDeg = Math.max(-45, Math.min(45, Math.round((Math.asin(Math.max(-1, Math.min(1, dir.x))) * 180) / Math.PI)));
+            lead.ringDeg = Math.max(20, Math.min(90, Math.round((Math.atan2(dir.z, dir.y) * 180) / Math.PI)));
+          }
+        } else {
+          // Translate tip/whole lead freely in 3D
+          lead.tip = [
+            Math.round(Math.max(-35, Math.min(35, pt.x)) * 10) / 10,
+            Math.round(Math.max(-38, Math.min(20, pt.y)) * 10) / 10,
+            Math.round(Math.max(-25, Math.min(18, pt.z)) * 10) / 10,
+          ];
+        }
         const c = getActiveLeadCentroid(lead);
         slicePos = { x: c[0], y: c[1], z: c[2] };
         updateAll(true);
       }
+      return;
+    }
+
+    // Hover priority: Stereotactic handles -> Lead contacts/shaft -> Atlas nuclei
+    const handleHits = raycaster.intersectObjects(handleMeshes, false);
+    if (handleHits.length > 0) {
+      const ud = handleHits[0].object.userData;
+      renderer.domElement.style.cursor = "grab";
+      tooltip.style.display = "block";
+      tooltip.style.left = `${e.clientX - rect.left + 12}px`;
+      tooltip.style.top = `${e.clientY - rect.top + 12}px`;
+      tooltip.innerHTML = ud.kind === "handle-entry"
+        ? `<div style="font-weight:700;color:#38bdf8;">Trajectory Entry Handle</div><div style="font-size:11.5px;">Drag to tilt lead angle around locked tip</div>`
+        : `<div style="font-weight:700;color:#FA4616;">Target Tip Handle</div><div style="font-size:11.5px;">Drag in 3D to shift lead position</div>`;
       return;
     }
 
@@ -2583,14 +2636,15 @@ function render({ model, el }) {
   renderer.domElement.addEventListener("pointerup", (e) => {
     if (draggingLeadIdx >= 0) {
       draggingLeadIdx = -1;
+      draggingHandleKind = "";
       controls.enabled = true;
       renderer.domElement.style.cursor = "default";
       renderSidebar();
       return;
     }
-    // Detect crisp click (not orbit drag or gizmo drag)
+    // Detect crisp click (not orbit drag)
     const moved = Math.hypot(e.clientX - pointerDownXY[0], e.clientY - pointerDownXY[1]);
-    if (moved < 5 && !transformControls.dragging) {
+    if (moved < 5) {
       updateMouse(e);
       raycaster.setFromCamera(mouse, camera);
       const leadHits = raycaster.intersectObjects(interactiveLeadMeshes, false);
@@ -2780,26 +2834,26 @@ function render({ model, el }) {
   root.querySelector("#fdbs-drag-mode").addEventListener("click", (e) => {
     e.stopPropagation();
     if (gizmoLeadIdx >= 0) detachGizmo();
-    else attachGizmoToLead(activeLeadIdx, gizmoMode);
+    else attachGizmoToLead(activeLeadIdx);
   });
 
-  root.querySelector("#fdbs-gz-trans").addEventListener("click", (e) => {
-    e.stopPropagation();
-    attachGizmoToLead(gizmoLeadIdx >= 0 ? gizmoLeadIdx : activeLeadIdx, "translate");
-  });
-  root.querySelector("#fdbs-gz-rot").addEventListener("click", (e) => {
-    e.stopPropagation();
-    attachGizmoToLead(gizmoLeadIdx >= 0 ? gizmoLeadIdx : activeLeadIdx, "rotate");
-  });
+  const spinActiveLead = (deltaDeg) => {
+    const idx = gizmoLeadIdx >= 0 ? gizmoLeadIdx : activeLeadIdx;
+    const lead = leads[idx];
+    if (!lead) return;
+    lead.rotDeg = (((lead.rotDeg || 0) + deltaDeg + 180) % 360 + 360) % 360 - 180;
+    updateAll(true);
+    renderSidebar();
+  };
+  root.querySelector("#fdbs-spin-ccw").addEventListener("click", (e) => { e.stopPropagation(); spinActiveLead(-15); });
+  root.querySelector("#fdbs-spin-cw").addEventListener("click", (e) => { e.stopPropagation(); spinActiveLead(15); });
   root.querySelector("#fdbs-gz-done").addEventListener("click", (e) => {
     e.stopPropagation();
     detachGizmo();
   });
   window.addEventListener("keydown", (e) => {
     if (e.target && (e.target.isContentEditable || e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;
-    if (e.key === "t" || e.key === "T") { if (gizmoLeadIdx >= 0) attachGizmoToLead(gizmoLeadIdx, "translate"); }
-    else if (e.key === "r" || e.key === "R") { if (gizmoLeadIdx >= 0) attachGizmoToLead(gizmoLeadIdx, "rotate"); }
-    else if (e.key === "Escape") { if (gizmoLeadIdx >= 0) detachGizmo(); }
+    if (e.key === "Escape" && gizmoLeadIdx >= 0) detachGizmo();
   });
 
   // ---- Export Dropdown Menu ----
