@@ -68,21 +68,22 @@ export function mat4Invert(m) {
   return new Float64Array(inv);
 }
 
-export function buildAffineMat({ tx = 0, ty = 0, tz = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1, shxy = 0, shxz = 0, shyz = 0 }) {
+export function buildAffineMat({ tx = 0, ty = 0, tz = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1, shxy = 0, shxz = 0, shyz = 0, cx = 0, cy = 0, cz = 0 }) {
   const deg = Math.PI / 180;
-  const cx = Math.cos(rx * deg), sxr = Math.sin(rx * deg);
-  const cy = Math.cos(ry * deg), syr = Math.sin(ry * deg);
-  const cz = Math.cos(rz * deg), szr = Math.sin(rz * deg);
+  const cxr = Math.cos(rx * deg), sxr = Math.sin(rx * deg);
+  const cyr = Math.cos(ry * deg), syr = Math.sin(ry * deg);
+  const czr = Math.cos(rz * deg), szr = Math.sin(rz * deg);
 
-  const Rx = new Float64Array([1, 0, 0, 0, 0, cx, -sxr, 0, 0, sxr, cx, 0, 0, 0, 0, 1]);
-  const Ry = new Float64Array([cy, 0, syr, 0, 0, 1, 0, 0, -syr, 0, cy, 0, 0, 0, 0, 1]);
-  const Rz = new Float64Array([cz, -szr, 0, 0, szr, cz, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const Rx = new Float64Array([1, 0, 0, 0, 0, cxr, -sxr, 0, 0, sxr, cxr, 0, 0, 0, 0, 1]);
+  const Ry = new Float64Array([cyr, 0, syr, 0, 0, 1, 0, 0, -syr, 0, cyr, 0, 0, 0, 0, 1]);
+  const Rz = new Float64Array([czr, -szr, 0, 0, szr, czr, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
   const S = new Float64Array([sx, shxy, shxz, 0, 0, sy, shyz, 0, 0, 0, sz, 0, 0, 0, 0, 1]);
   const R = mat4Mul(Rz, mat4Mul(Ry, Rx));
   const RS = mat4Mul(R, S);
-  RS[3] = tx;
-  RS[7] = ty;
-  RS[11] = tz;
+  // Pivot rotation & scaling around (cx, cy, cz): M(x) = RS * (x - c) + c + t
+  RS[3] = tx + cx - (RS[0] * cx + RS[1] * cy + RS[2] * cz);
+  RS[7] = ty + cy - (RS[4] * cx + RS[5] * cy + RS[6] * cz);
+  RS[11] = tz + cz - (RS[8] * cx + RS[9] * cy + RS[10] * cz);
   return RS;
 }
 
@@ -119,8 +120,9 @@ export async function parseNiftiFile(file) {
   const dz = Math.abs(dv.getFloat32(88, le)) || 1;
   const voxOffset = Math.max(352, Math.floor(dv.getFloat32(108, le)));
   let sclSlope = dv.getFloat32(112, le);
-  const sclInter = dv.getFloat32(116, le);
+  let sclInter = dv.getFloat32(116, le);
   if (!Number.isFinite(sclSlope) || sclSlope === 0) sclSlope = 1;
+  if (!Number.isFinite(sclInter)) sclInter = 0;
 
   const qformCode = dv.getInt16(252, le);
   const sformCode = dv.getInt16(254, le);
@@ -346,8 +348,8 @@ export function generateSyntheticNativeCase(mniRefVol, postopModality = "ct") {
   return { mriVol, ctVol, modality: postopModality };
 }
 
-// ---- Normalized Mutual Information (NMI) Metric ----
-function computeNMI(fixedPts, fixedBins, movingVol, fixedToMovingMat, nBins, maskMaxMoving = Infinity) {
+// ---- Normalized Mutual Information (NMI) Metric (with CT soft-tissue + bone nonlinear windowing) ----
+function computeNMI(fixedPts, fixedBins, movingVol, fixedToMovingMat, nBins, maskMaxMoving = Infinity, isCTMoving = false) {
   const hist = new Float64Array(nBins * nBins);
   const hF = new Float64Array(nBins);
   const hM = new Float64Array(nBins);
@@ -362,8 +364,18 @@ function computeNMI(fixedPts, fixedBins, movingVol, fixedToMovingMat, nBins, mas
     const my = m[4] * fx + m[5] * fy + m[6] * fz + m[7];
     const mz = m[8] * fx + m[9] * fy + m[10] * fz + m[11];
     const mv = sampleWorld(movingVol, mx, my, mz);
-    if (mv <= p2 || mv > maskMaxMoving) continue;
-    let mb = Math.floor((mv - p2) * invRange * (nBins - 1));
+    if (mv > maskMaxMoving) continue;
+
+    let mb;
+    if (isCTMoving) {
+      // Piece-wise CT window: air/out-of-FOV (<-150) -> bin 0; soft tissue/brain (-150..+120 HU) -> bins 1..15; bone (+120..+1600) -> bins 16..nBins-1
+      if (mv < -150) mb = 0;
+      else if (mv <= 120) mb = 1 + Math.floor(((mv + 150) / 270) * (nBins * 0.60));
+      else mb = Math.floor(nBins * 0.65) + Math.floor((Math.min(1600, mv - 120) / 1480) * (nBins * 0.34));
+    } else {
+      if (mv <= p2) mb = 0;
+      else mb = 1 + Math.floor((mv - p2) * invRange * (nBins - 2));
+    }
     if (mb < 0) mb = 0;
     if (mb >= nBins) mb = nBins - 1;
     const fb = fixedBins[i];
@@ -372,7 +384,7 @@ function computeNMI(fixedPts, fixedBins, movingVol, fixedToMovingMat, nBins, mas
     hM[mb] += 1;
     count++;
   }
-  if (count < 80) return 0;
+  if (count < Math.max(80, fixedBins.length * 0.45)) return 0;
 
   let H_F = 0, H_M = 0, H_FM = 0;
   for (let i = 0; i < nBins; i++) {
@@ -388,17 +400,20 @@ function computeNMI(fixedPts, fixedBins, movingVol, fixedToMovingMat, nBins, mas
 function sampleFixedGrid(vol, stepMm, roi, nBins) {
   const pts = [];
   const bins = [];
-  const p2 = Math.max(vol.p2, vol.min + (vol.max - vol.min) * 0.06);
+  const p2 = Math.max(vol.p2, vol.min + (vol.max - vol.min) * 0.05);
   const invRange = 1 / Math.max(1e-5, vol.p98 - p2);
 
   for (let x = roi.xmin; x <= roi.xmax; x += stepMm) {
     for (let y = roi.ymin; y <= roi.ymax; y += stepMm) {
       for (let z = roi.zmin; z <= roi.zmax; z += stepMm) {
         const v = sampleWorld(vol, x, y, z);
-        if (v <= p2) continue;
-        let b = Math.floor((v - p2) * invRange * (nBins - 1));
-        if (b < 0) b = 0;
-        if (b >= nBins) b = nBins - 1;
+        let b;
+        if (v <= p2) {
+          b = 0;
+        } else {
+          b = 1 + Math.floor((v - p2) * invRange * (nBins - 2));
+          if (b >= nBins) b = nBins - 1;
+        }
         pts.push(x, y, z);
         bins.push(b);
       }
@@ -434,8 +449,9 @@ function estimateCentroid(vol) {
 export async function coregisterCTtoMRI(ctVol, mriVol, brainShiftPass = true, onProgress = () => {}, modality = "ct") {
   const t0 = performance.now();
   const nBins = 24;
-  const maxMask = modality === "ct" ? 1800 : Infinity;
-  const label = modality === "ct" ? "CT" : "Post-op MRI";
+  const isCT = modality === "ct";
+  const maxMask = isCT ? 1800 : Infinity;
+  const label = isCT ? "CT" : "Post-op MRI";
   const cMri = estimateCentroid(mriVol);
   const cCt = estimateCentroid(ctVol);
 
@@ -444,16 +460,36 @@ export async function coregisterCTtoMRI(ctVol, mriVol, brainShiftPass = true, on
     ty: cCt[1] - cMri[1],
     tz: cCt[2] - cMri[2],
     rx: 0, ry: 0, rz: 0,
+    cx: cMri[0], cy: cMri[1], cz: cMri[2],
   };
 
   const fullRoi = {
-    xmin: cMri[0] - 68, xmax: cMri[0] + 68,
-    ymin: cMri[1] - 85, ymax: cMri[1] + 75,
-    zmin: cMri[2] - 58, zmax: cMri[2] + 68,
+    xmin: cMri[0] - 72, xmax: cMri[0] + 72,
+    ymin: cMri[1] - 90, ymax: cMri[1] + 80,
+    zmin: cMri[2] - 65, zmax: cMri[2] + 75,
   };
+  const veryCoarse = sampleFixedGrid(mriVol, 12.0, fullRoi, nBins);
   const coarse = sampleFixedGrid(mriVol, 8.0, fullRoi, nBins);
-  const nmiBefore = computeNMI(coarse.pts, coarse.bins, ctVol, buildAffineMat(params), nBins, maxMask);
-  let bestScore = nmiBefore;
+  const nmiBefore = computeNMI(coarse.pts, coarse.bins, ctVol, buildAffineMat(params), nBins, maxMask, isCT);
+
+  // Global coarse 3D translation basin search (+-45mm in X/Y/Z) so neck/table offsets never trap local minima
+  onProgress(`Co-registering ${label} → Pre-op MRI (global basin search)...`);
+  await new Promise((r) => setTimeout(r, 10));
+  let bestGlobal = computeNMI(veryCoarse.pts, veryCoarse.bins, ctVol, buildAffineMat(params), nBins, maxMask, isCT);
+  const baseTx = params.tx, baseTy = params.ty, baseTz = params.tz;
+  let bestDx = 0, bestDy = 0, bestDz = 0;
+  for (let dz = -45; dz <= 45; dz += 15) {
+    for (let dy = -30; dy <= 30; dy += 15) {
+      for (let dx = -30; dx <= 30; dx += 15) {
+        params.tx = baseTx + dx; params.ty = baseTy + dy; params.tz = baseTz + dz;
+        const sc = computeNMI(veryCoarse.pts, veryCoarse.bins, ctVol, buildAffineMat(params), nBins, maxMask, isCT);
+        if (sc > bestGlobal) { bestGlobal = sc; bestDx = dx; bestDy = dy; bestDz = dz; }
+      }
+    }
+  }
+  params.tx = baseTx + bestDx; params.ty = baseTy + bestDy; params.tz = baseTz + bestDz;
+
+  let bestScore = computeNMI(coarse.pts, coarse.bins, ctVol, buildAffineMat(params), nBins, maxMask, isCT);
 
   const optimizePass = (grid, keys, stepSizes) => {
     for (let s = 0; s < stepSizes.length; s++) {
@@ -461,12 +497,12 @@ export async function coregisterCTtoMRI(ctVol, mriVol, brainShiftPass = true, on
         const step = k.startsWith("t") ? stepSizes[s].t : stepSizes[s].r;
         let improved = true;
         let guard = 0;
-        while (improved && guard < 10) {
+        while (improved && guard < 12) {
           improved = false;
           guard++;
           for (const dir of [-1, 1]) {
             params[k] += dir * step;
-            const sc = computeNMI(grid.pts, grid.bins, ctVol, buildAffineMat(params), nBins, maxMask);
+            const sc = computeNMI(grid.pts, grid.bins, ctVol, buildAffineMat(params), nBins, maxMask, isCT);
             if (sc > bestScore + 1e-5) {
               bestScore = sc;
               improved = true;
@@ -482,32 +518,34 @@ export async function coregisterCTtoMRI(ctVol, mriVol, brainShiftPass = true, on
 
   onProgress(`Co-registering ${label} → Pre-op MRI (coarse 6-DOF)...`);
   await new Promise((r) => setTimeout(r, 10));
-  optimizePass(coarse, ["tx", "ty", "tz", "rx", "ry", "rz"], [{ t: 5.0, r: 4.0 }, { t: 2.0, r: 2.0 }]);
+  optimizePass(coarse, ["tx", "ty", "tz", "rx", "ry", "rz"], [{ t: 6.0, r: 4.5 }, { t: 2.5, r: 2.0 }]);
 
   onProgress(`Co-registering ${label} → Pre-op MRI (fine 6-DOF)...`);
   await new Promise((r) => setTimeout(r, 10));
   const fine = sampleFixedGrid(mriVol, 4.5, fullRoi, nBins);
-  bestScore = computeNMI(fine.pts, fine.bins, ctVol, buildAffineMat(params), nBins, maxMask);
+  bestScore = computeNMI(fine.pts, fine.bins, ctVol, buildAffineMat(params), nBins, maxMask, isCT);
   optimizePass(fine, ["tx", "ty", "tz", "rx", "ry", "rz"], [{ t: 1.0, r: 1.0 }, { t: 0.4, r: 0.4 }]);
 
   if (brainShiftPass) {
     onProgress("Subcortical brain-shift refinement pass...");
     await new Promise((r) => setTimeout(r, 10));
     const subRoi = {
-      xmin: cMri[0] - 35, xmax: cMri[0] + 35,
-      ymin: cMri[1] - 38, ymax: cMri[1] + 24,
-      zmin: cMri[2] - 28, zmax: cMri[2] + 24,
+      xmin: cMri[0] - 42, xmax: cMri[0] + 42,
+      ymin: cMri[1] - 58, ymax: cMri[1] + 24,
+      zmin: cMri[2] - 42, zmax: cMri[2] + 24,
     };
-    const sub = sampleFixedGrid(mriVol, 3.2, subRoi, nBins);
-    bestScore = computeNMI(sub.pts, sub.bins, ctVol, buildAffineMat(params), nBins, maxMask);
+    const sub = sampleFixedGrid(mriVol, 3.5, subRoi, nBins);
+    bestScore = computeNMI(sub.pts, sub.bins, ctVol, buildAffineMat(params), nBins, maxMask, isCT);
     optimizePass(sub, ["tx", "ty", "tz"], [{ t: 0.5, r: 0.3 }, { t: 0.25, r: 0.2 }]);
   }
 
+  const finalMat = buildAffineMat(params);
+  const nmiFinal = computeNMI(coarse.pts, coarse.bins, ctVol, finalMat, nBins, maxMask, isCT);
   return {
     params,
-    mriToCtMat: buildAffineMat(params),
+    mriToCtMat: finalMat,
     nmiBefore: Math.round(nmiBefore * 1000) / 1000,
-    nmiAfter: Math.round(bestScore * 1000) / 1000,
+    nmiAfter: Math.round(nmiFinal * 1000) / 1000,
     elapsedMs: Math.round(performance.now() - t0),
   };
 }
@@ -825,12 +863,31 @@ export async function normalizeMRItoMNI(mriVol, mniRefVol, options = {}, onProgr
     rx: 0, ry: 0, rz: 0,
     sx: 1, sy: 1, sz: 1,
     shxy: 0, shxz: 0, shyz: 0,
+    cx: cMni[0], cy: cMni[1], cz: cMni[2],
   };
 
   const wholeRoi = { xmin: -68, xmax: 68, ymin: -96, ymax: 70, zmin: -56, zmax: 76 };
+  const veryCoarse = sampleFixedGrid(mniRefVol, 12.5, wholeRoi, nBins);
   const coarse = sampleFixedGrid(mniRefVol, 8.5, wholeRoi, nBins);
   const nmiBefore = computeNMI(coarse.pts, coarse.bins, mriVol, buildAffineMat(params), nBins);
-  let bestScore = nmiBefore;
+
+  // Global coarse 3D translation basin search (+-45mm) to handle clinical T1w scans that include neck/face
+  onProgress("Normalizing MRI → MNI152 (Global basin search)...");
+  await new Promise((r) => setTimeout(r, 10));
+  let bestGlobal = computeNMI(veryCoarse.pts, veryCoarse.bins, mriVol, buildAffineMat(params), nBins);
+  const bTx = params.tx, bTy = params.ty, bTz = params.tz;
+  let gDx = 0, gDy = 0, gDz = 0;
+  for (let dz = -45; dz <= 45; dz += 15) {
+    for (let dy = -30; dy <= 30; dy += 15) {
+      for (let dx = -30; dx <= 30; dx += 15) {
+        params.tx = bTx + dx; params.ty = bTy + dy; params.tz = bTz + dz;
+        const sc = computeNMI(veryCoarse.pts, veryCoarse.bins, mriVol, buildAffineMat(params), nBins);
+        if (sc > bestGlobal) { bestGlobal = sc; gDx = dx; gDy = dy; gDz = dz; }
+      }
+    }
+  }
+  params.tx = bTx + gDx; params.ty = bTy + gDy; params.tz = bTz + gDz;
+  let bestScore = computeNMI(coarse.pts, coarse.bins, mriVol, buildAffineMat(params), nBins);
 
   const opt = (grid, keys, steps) => {
     for (const st of steps) {
@@ -875,6 +932,7 @@ export async function normalizeMRItoMNI(mriVol, mniRefVol, options = {}, onProgr
   opt(sub, ["tx", "ty", "tz", "rx", "ry", "rz", "sx", "sy", "sz"], [{ t: 0.5, r: 0.4, s: 0.01 }, { t: 0.2, r: 0.2, s: 0.005 }]);
 
   const affineMat = buildAffineMat(params);
+  let finalNmi = computeNMI(coarse.pts, coarse.bins, mriVol, affineMat, nBins);
   let warpField = null;
   let engine = "Multi-Resolution Subcortical 12-DOF";
   let synthStats = null;
@@ -890,8 +948,8 @@ export async function normalizeMRItoMNI(mriVol, mniRefVol, options = {}, onProgr
         meanSubcortexDispMm: sm.meanSubcortexDispMm,
         elapsedMs: sm.elapsedMs,
       };
-      const warpedNmi = computeNMIWithWarp(sub.pts, sub.bins, mriVol, affineMat, warpField, nBins);
-      if (warpedNmi > 0) bestScore = warpedNmi;
+      const warpedNmi = computeNMIWithWarp(coarse.pts, coarse.bins, mriVol, affineMat, warpField, nBins);
+      if (warpedNmi > 0) finalNmi = warpedNmi;
       engine = `SynthMorph FP16 (${sm.epUsed}, ${sm.gridSize}³, Δ̄=${sm.meanSubcortexDispMm}mm)`;
     } catch (err) {
       console.warn("SynthMorph WebGPU/WASM failed, keeping 12-DOF Subcortical:", err);
@@ -906,7 +964,7 @@ export async function normalizeMRItoMNI(mriVol, mniRefVol, options = {}, onProgr
     warpField,
     synthStats,
     nmiBefore: Math.round(nmiBefore * 1000) / 1000,
-    nmiAfter: Math.round(bestScore * 1000) / 1000,
+    nmiAfter: Math.round(finalNmi * 1000) / 1000,
     engine,
     elapsedMs: Math.round(performance.now() - t0),
   };
@@ -996,26 +1054,37 @@ function fitLeadPCA(points) {
     const len = Math.hypot(nx, ny, nz) || 1;
     vx = nx / len; vy = ny / len; vz = nz / len;
   }
-  if (vz < 0) { vx = -vx; vy = -vy; vz = -vz; } // Orient superiorly
-
-  // Project points onto principal axis to locate distal tip (3rd percentile along axis)
-  const projs = points.map((p) => (p[0] - mx) * vx + (p[1] - my) * vy + (p[2] - mz) * vz);
+  // Project points onto principal axis and orient from deep distal tip -> superficial burr-hole entry
+  // Works universally for both supratentorial (frontal) AND posterior-fossa (suboccipital/cerebellar) DBS leads!
+  let projs = points.map((p) => (p[0] - mx) * vx + (p[1] - my) * vy + (p[2] - mz) * vz);
   projs.sort((a, b) => a - b);
-  const tMin = projs[Math.floor(projs.length * 0.03)];
+  const tLo = projs[Math.floor(projs.length * 0.04)];
+  const tHi = projs[Math.floor(projs.length * 0.96)];
+  const endLo = [mx + vx * tLo, my + vy * tLo, mz + vz * tLo];
+  const endHi = [mx + vx * tHi, my + vy * tHi, mz + vz * tHi];
+  // Brain core reference (0, -25, -15): the distal tip is always deeper (closer to brain core) than the skull entry
+  const dLo = Math.hypot(endLo[0], endLo[1] + 25, endLo[2] + 15);
+  const dHi = Math.hypot(endHi[0], endHi[1] + 25, endHi[2] + 15);
+  let tipRaw = endLo;
+  if (dHi < dLo) {
+    vx = -vx; vy = -vy; vz = -vz;
+    tipRaw = endHi;
+  }
+
   const tip = [
-    Math.round((mx + vx * tMin) * 10) / 10,
-    Math.round((my + vy * tMin) * 10) / 10,
-    Math.round((mz + vz * tMin) * 10) / 10,
+    Math.round(tipRaw[0] * 10) / 10,
+    Math.round(tipRaw[1] * 10) / 10,
+    Math.round(tipRaw[2] * 10) / 10,
   ];
 
-  // Convert unit direction (vx, vy, vz) -> (ringDeg, arcDeg) matching leadBasis()
+  // Convert unit direction (vx, vy, vz) -> (ringDeg, arcDeg) matching leadBasis() (full 3D range for supratentorial + cerebellar)
   const arcDeg = Math.round((Math.asin(Math.max(-1, Math.min(1, vx))) * 180) / Math.PI);
   const ringDeg = Math.round((Math.atan2(vz, vy) * 180) / Math.PI);
 
   return {
     tip,
-    ringDeg: Math.max(25, Math.min(90, ringDeg)),
-    arcDeg: Math.max(-40, Math.min(40, arcDeg)),
+    ringDeg: Math.max(-180, Math.min(180, ringDeg)),
+    arcDeg: Math.max(-85, Math.min(85, arcDeg)),
     nVoxels: points.length,
   };
 }
@@ -1028,11 +1097,11 @@ export function reconstructLeadsFromCT(ctVol, mniToCtMat, warpNudge, huThreshold
   const hasNudge = warpNudge && (Math.abs(warpNudge.dx) > 0.01 || Math.abs(warpNudge.dy) > 0.01 || Math.abs(warpNudge.dz) > 0.01);
   const invTwoSig2 = hasNudge ? 1 / (2 * Math.max(4, warpNudge.sigma) ** 2) : 0;
 
-  // Scan intracranial subcortical ROI at 0.8 mm step
-  const step = 0.8;
-  for (let x = -28; x <= 28; x += step) {
-    for (let y = -28; y <= 14; y += step) {
-      for (let z = -18; z <= 26; z += step) {
+  // Scan intracranial subcortical + cerebellar/posterior-fossa ROI at 0.9 mm step
+  const step = 0.9;
+  for (let x = -30; x <= 30; x += step) {
+    for (let y = -72; y <= 16; y += step) {
+      for (let z = -46; z <= 24; z += step) {
         let wx = x, wy = y, wz = z;
         if (warpField) {
           const [wdx, wdy, wdz] = sampleWarpField(warpField, wx, wy, wz);
