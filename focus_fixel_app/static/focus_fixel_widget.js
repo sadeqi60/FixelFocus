@@ -239,6 +239,9 @@ function render({ model, el }) {
     ctVol: null,
     onnxModelBuffer: null,
     onnxModelName: "",
+    builtinOnnxBuffer: null,
+    normEngine: "synthmorph_builtin", // "affine12" | "synthmorph_builtin" | "synthmorph_custom"
+    warpField: null,
     mriToCtMat: mat4Identity(),
     mniToNativeMriMat: mat4Identity(),
     warpedMriU8: null,
@@ -1023,16 +1026,16 @@ function render({ model, el }) {
 
   function refreshPatientWarpedVolumes(refitLeads = false) {
     if (patient.mriVol && mriMeta.shape) {
-      patient.warpedMriU8 = resampleToSubcortexGrid(patient.mriVol, patient.mniToNativeMriMat, mriMeta, patient.warpNudge, false);
+      patient.warpedMriU8 = resampleToSubcortexGrid(patient.mriVol, patient.mniToNativeMriMat, mriMeta, patient.warpNudge, false, patient.warpField);
     }
     if (patient.ctVol && mriMeta.shape) {
       const mniToPost = mat4Mul(patient.mriToCtMat, patient.mniToNativeMriMat);
       const isCT = patient.postopModality === "ct";
-      patient.warpedCtU8 = resampleToSubcortexGrid(patient.ctVol, mniToPost, mriMeta, patient.warpNudge, isCT);
+      patient.warpedCtU8 = resampleToSubcortexGrid(patient.ctVol, mniToPost, mriMeta, patient.warpNudge, isCT, patient.warpField);
       if (refitLeads) {
         const res = isCT
-          ? reconstructLeadsFromCT(patient.ctVol, mniToPost, patient.warpNudge, patient.huThreshold)
-          : reconstructLeadsFromPostopMRI(patient.ctVol, patient.mriVol, mniToPost, patient.mniToNativeMriMat, patient.warpNudge, patient.mriVoidCutoff);
+          ? reconstructLeadsFromCT(patient.ctVol, mniToPost, patient.warpNudge, patient.huThreshold, patient.warpField)
+          : reconstructLeadsFromPostopMRI(patient.ctVol, patient.mriVol, mniToPost, patient.mniToNativeMriMat, patient.warpNudge, patient.mriVoidCutoff, patient.warpField);
         patient.leadRes = res;
         updateCtArtifactCloud(res.artifactPoints);
         if (res.left && leads[0]) {
@@ -1546,10 +1549,11 @@ function render({ model, el }) {
           <label><b>2. Native Post-op CT/MRI</b> (.nii / .nii.gz): ${patient.ctVol ? `<span style="color:#4ade80;">${patient.ctVol.name}</span>` : "<i>none</i>"}</label>
           <input type="file" id="p-ct-file" accept=".nii,.nii.gz,.gz"/>
         </div>
+        ${patient.normEngine === "synthmorph_custom" ? `
         <div class="fdbs-file-box">
-          <label><b>Optional: SynthMorph FP16</b> (.onnx): ${patient.onnxModelName ? `<span style="color:#4ade80;">${patient.onnxModelName}</span>` : "<i>built-in engine</i>"}</label>
+          <label><b>Custom SynthMorph FP16</b> (.onnx): ${patient.onnxModelName ? `<span style="color:#4ade80;">${patient.onnxModelName}</span>` : "<i>select .onnx file</i>"}</label>
           <input type="file" id="p-onnx-file" accept=".onnx"/>
-        </div>
+        </div>` : ""}
       `;
       tabBody.appendChild(upCard);
 
@@ -1561,6 +1565,19 @@ function render({ model, el }) {
         <div class="fdbs-row" style="flex-wrap:nowrap;">
           <span style="white-space:nowrap;flex-shrink:0;">Post-op Type</span>
           <div id="p-post-mod-host" style="flex:1;min-width:0;max-width:240px;"></div>
+        </div>
+        <div class="fdbs-row" style="flex-wrap:nowrap;">
+          <span style="white-space:nowrap;flex-shrink:0;">Norm Engine</span>
+          <div id="p-norm-eng-host" style="flex:1;min-width:0;max-width:240px;"></div>
+        </div>
+        <div style="font-size:11.5px;color:var(--muted);line-height:1.35;">
+          ${patient.normEngine === "synthmorph_builtin"
+            ? (patient.builtinOnnxBuffer
+                ? `<span style="color:#4ade80;">●</span> Built-in SynthMorph v3 FP16 cached in RAM (50.7 MB) — nonlinear diffeomorphic warp.`
+                : `Built-in Harvard Martinos SynthMorph v3 FP16 (50.7 MB) lazy-loads once on Run &amp; caches locally.`)
+            : patient.normEngine === "affine12"
+              ? `Fast 3-stage 12-DOF subcortical NMI affine (~0.2 s, zero extra download).`
+              : `Upload any custom SynthMorph FP16 <code>.onnx</code> above to run in WebGPU/WASM.`}
         </div>
         <label class="fdbs-item-check"><input type="checkbox" id="p-bshift" ${patient.brainShiftPass ? "checked" : ""}/> Subcortical brain-shift rigid pass</label>
         ${isCT
@@ -1620,14 +1637,18 @@ function render({ model, el }) {
         patient.busy = false; renderSidebar();
       });
 
-      upCard.querySelector("#p-onnx-file").addEventListener("change", async (e) => {
-        const f = e.target.files?.[0];
-        if (!f) return;
-        patient.onnxModelBuffer = await f.arrayBuffer();
-        patient.onnxModelName = f.name;
-        setLog(`Loaded ONNX model <b>${f.name}</b> (${(f.size / 1e6).toFixed(1)} MB) for WebGPU SynthMorph.`);
-        renderSidebar();
-      });
+      const onnxInput = upCard.querySelector("#p-onnx-file");
+      if (onnxInput) {
+        onnxInput.addEventListener("change", async (e) => {
+          const f = e.target.files?.[0];
+          if (!f) return;
+          patient.onnxModelBuffer = await f.arrayBuffer();
+          patient.onnxModelName = f.name;
+          patient.normEngine = "synthmorph_custom";
+          setLog(`Loaded custom ONNX model <b>${f.name}</b> (${(f.size / 1e6).toFixed(1)} MB) for WebGPU SynthMorph.`);
+          renderSidebar();
+        });
+      }
 
       const loadDemo = async (mod) => {
         if (!mniRefVol) { setLog("2mm MNI reference volume not loaded."); return; }
@@ -1657,6 +1678,21 @@ function render({ model, el }) {
         },
       });
       runCard.querySelector("#p-post-mod-host").appendChild(postModSel.el);
+
+      const normEngSel = createGlassySelect({
+        options: [
+          { value: "synthmorph_builtin", label: "Built-in SynthMorph FP16 (WebGPU)" },
+          { value: "affine12", label: "Fast 12-DOF Subcortical (~0.2s)" },
+          { value: "synthmorph_custom", label: "Custom Local .onnx Model" },
+        ],
+        value: patient.normEngine,
+        width: "100%",
+        onChange: (val) => {
+          patient.normEngine = val;
+          renderSidebar();
+        },
+      });
+      runCard.querySelector("#p-norm-eng-host").appendChild(normEngSel.el);
       runCard.querySelector("#p-bshift").addEventListener("change", (e) => { patient.brainShiftPass = e.target.checked; });
       if (isCT) {
         runCard.querySelector("#p-hu").addEventListener("input", (e) => {
@@ -1681,9 +1717,43 @@ function render({ model, el }) {
             patient.mriToCtMat = cr.mriToCtMat;
             lines.push(`<b>1. Co-reg ${patient.postopModality.toUpperCase()}→MRI</b>: NMI ${cr.nmiBefore}→${cr.nmiAfter} (${cr.elapsedMs} ms)`);
           }
-          const nr = await normalizeMRItoMNI(patient.mriVol, mniRefVol, { onnxModelBuffer: patient.onnxModelBuffer }, (m) => setLog(m));
+          let onnxBuf = null;
+          if (patient.normEngine === "synthmorph_builtin") {
+            if (!patient.builtinOnnxBuffer) {
+              const modelUrl = new URL("../models/synthmorph_fp16.onnx", import.meta.url).href;
+              setLog("Downloading built-in SynthMorph v3 FP16 (50.7 MB, cached after first load)...");
+              const resp = await fetch(modelUrl);
+              if (!resp.ok) throw new Error(`Failed to fetch built-in SynthMorph model (HTTP ${resp.status})`);
+              const total = parseInt(resp.headers.get("content-length") || "53162000", 10);
+              if (resp.body && resp.body.getReader) {
+                const reader = resp.body.getReader();
+                const chunks = [];
+                let received = 0;
+                while (true) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  chunks.push(value);
+                  received += value.byteLength;
+                  const pct = Math.min(100, Math.round((received / Math.max(1, total)) * 100));
+                  setLog(`Downloading built-in SynthMorph v3 FP16: ${(received / 1e6).toFixed(1)} / ${(total / 1e6).toFixed(1)} MB (${pct}%)...`);
+                }
+                const merged = new Uint8Array(received);
+                let off = 0;
+                for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
+                patient.builtinOnnxBuffer = merged.buffer;
+              } else {
+                patient.builtinOnnxBuffer = await resp.arrayBuffer();
+              }
+            }
+            onnxBuf = patient.builtinOnnxBuffer;
+          } else if (patient.normEngine === "synthmorph_custom" && patient.onnxModelBuffer) {
+            onnxBuf = patient.onnxModelBuffer;
+          }
+
+          const nr = await normalizeMRItoMNI(patient.mriVol, mniRefVol, { onnxModelBuffer: onnxBuf }, (m) => setLog(m));
           patient.normRes = nr;
           patient.mniToNativeMriMat = nr.mniToNativeMriMat;
+          patient.warpField = nr.warpField || null;
           lines.push(`<b>2. Norm MRI→MNI</b> (${nr.engine}): NMI ${nr.nmiBefore}→${nr.nmiAfter} (${nr.elapsedMs} ms)`);
 
           patient.sliceSource = patient.ctVol ? "blend" : "patient_mri";
@@ -2891,6 +2961,7 @@ function render({ model, el }) {
     patient.warpedCtU8 = null;
     patient.coregRes = null;
     patient.normRes = null;
+    patient.warpField = null;
     patient.leadRes = null;
     patient.mriToCtMat = mat4Identity();
     patient.mniToNativeMriMat = mat4Identity();

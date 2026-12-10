@@ -493,25 +493,309 @@ export async function coregisterCTtoMRI(ctVol, mriVol, brainShiftPass = true, on
   };
 }
 
-// ---- Stage 3: Normalization (Native Pre-op MRI -> MNI152) ----
+// ---- Stage 3: Normalization (Native Pre-op MRI -> MNI152) + Real WebGPU SynthMorph ----
+let _cachedOrtSession = null;
+let _cachedOrtKey = "";
+
+export function sampleWarpField(warpField, wx, wy, wz) {
+  if (!warpField) return [0, 0, 0];
+  const N = warpField.N;
+  const sp = warpField.spacing;
+  const half = (N - 1) * 0.5;
+  const fx = (wx - warpField.center[0]) / sp + half;
+  const fy = (wy - warpField.center[1]) / sp + half;
+  const fz = (wz - warpField.center[2]) / sp + half;
+  if (fx <= 0 || fy <= 0 || fz <= 0 || fx >= N - 1 || fy >= N - 1 || fz >= N - 1) return [0, 0, 0];
+
+  const x0 = Math.floor(fx), y0 = Math.floor(fy), z0 = Math.floor(fz);
+  const tx = fx - x0, ty = fy - y0, tz = fz - z0;
+  const NN = N * N;
+  const i000 = x0 * NN + y0 * N + z0;
+
+  const interp = (arr) => {
+    const c00 = arr[i000] * (1 - tz) + arr[i000 + 1] * tz;
+    const c10 = arr[i000 + N] * (1 - tz) + arr[i000 + N + 1] * tz;
+    const c01 = arr[i000 + NN] * (1 - tz) + arr[i000 + NN + 1] * tz;
+    const c11 = arr[i000 + NN + N] * (1 - tz) + arr[i000 + NN + N + 1] * tz;
+    const c0 = c00 * (1 - ty) + c10 * ty;
+    const c1 = c01 * (1 - ty) + c11 * ty;
+    return c0 * (1 - tx) + c1 * tx;
+  };
+  return [interp(warpField.dx), interp(warpField.dy), interp(warpField.dz)];
+}
+
+function trilinearGrid3D(arr, N, x, y, z) {
+  const cx = x < 0 ? 0 : x > N - 1.001 ? N - 1.001 : x;
+  const cy = y < 0 ? 0 : y > N - 1.001 ? N - 1.001 : y;
+  const cz = z < 0 ? 0 : z > N - 1.001 ? N - 1.001 : z;
+  const x0 = Math.floor(cx), y0 = Math.floor(cy), z0 = Math.floor(cz);
+  const tx = cx - x0, ty = cy - y0, tz = cz - z0;
+  const NN = N * N;
+  const i000 = x0 * NN + y0 * N + z0;
+  const c00 = arr[i000] * (1 - tz) + arr[i000 + 1] * tz;
+  const c10 = arr[i000 + N] * (1 - tz) + arr[i000 + N + 1] * tz;
+  const c01 = arr[i000 + NN] * (1 - tz) + arr[i000 + NN + 1] * tz;
+  const c11 = arr[i000 + NN + N] * (1 - tz) + arr[i000 + NN + N + 1] * tz;
+  const c0 = c00 * (1 - ty) + c10 * ty;
+  const c1 = c01 * (1 - ty) + c11 * ty;
+  return c0 * (1 - tx) + c1 * tx;
+}
+
+// 5-step Scaling-and-Squaring integration of stationary velocity field -> diffeomorphic displacement field
+function integrateSVF(v0, v1, v2, N, steps = 5) {
+  const nVox = N * N * N;
+  const scale = 1 / (1 << steps);
+  let u0 = new Float32Array(nVox);
+  let u1 = new Float32Array(nVox);
+  let u2 = new Float32Array(nVox);
+  for (let i = 0; i < nVox; i++) {
+    u0[i] = v0[i] * scale;
+    u1[i] = v1[i] * scale;
+    u2[i] = v2[i] * scale;
+  }
+  const NN = N * N;
+  for (let s = 0; s < steps; s++) {
+    const n0 = new Float32Array(nVox);
+    const n1 = new Float32Array(nVox);
+    const n2 = new Float32Array(nVox);
+    for (let i0 = 0; i0 < N; i0++) {
+      for (let i1 = 0; i1 < N; i1++) {
+        const base = i0 * NN + i1 * N;
+        for (let i2 = 0; i2 < N; i2++) {
+          const idx = base + i2;
+          const p0 = i0 + u0[idx];
+          const p1 = i1 + u1[idx];
+          const p2 = i2 + u2[idx];
+          n0[idx] = u0[idx] + trilinearGrid3D(u0, N, p0, p1, p2);
+          n1[idx] = u1[idx] + trilinearGrid3D(u1, N, p0, p1, p2);
+          n2[idx] = u2[idx] + trilinearGrid3D(u2, N, p0, p1, p2);
+        }
+      }
+    }
+    u0 = n0; u1 = n1; u2 = n2;
+  }
+  return [u0, u1, u2];
+}
+
+async function runSynthMorphWebGPU(mriVol, mniRefVol, affineMniToNative, onnxBuffer, onProgress = () => {}) {
+  const t0 = performance.now();
+  onProgress("Initializing ONNX Runtime WebGPU for SynthMorph...");
+  const ort = await import("https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.mjs");
+
+  // Choose grid size N (48 = 96mm subcortical cube fits guaranteed 128MB WebGPU limit; 64 = 128mm cube if GPU allows >=268MB)
+  let epList = ["wasm"];
+  let epUsed = "WASM";
+  let N = 48;
+  if (typeof navigator !== "undefined" && navigator.gpu) {
+    try {
+      const adapter = await navigator.gpu.requestAdapter();
+      if (adapter) {
+        epList = ["webgpu", "wasm"];
+        epUsed = "WebGPU";
+        if (adapter.limits && adapter.limits.maxStorageBufferBindingSize >= 280 * 1024 * 1024) {
+          N = 64;
+        }
+      }
+    } catch (_) {}
+  }
+
+  const cacheKey = `${onnxBuffer.byteLength}_${epUsed}`;
+  let session = _cachedOrtSession;
+  if (!session || _cachedOrtKey !== cacheKey) {
+    onProgress(`Compiling SynthMorph FP16 graph on ${epUsed} (${N}³ @ 2 mm)...`);
+    await new Promise((r) => setTimeout(r, 15));
+    try {
+      session = await ort.InferenceSession.create(new Uint8Array(onnxBuffer), {
+        executionProviders: epList,
+      });
+    } catch (webgpuErr) {
+      if (epUsed === "WebGPU") {
+        console.warn("WebGPU EP failed, falling back to WASM:", webgpuErr);
+        epUsed = "WASM";
+        N = 48;
+        session = await ort.InferenceSession.create(new Uint8Array(onnxBuffer), {
+          executionProviders: ["wasm"],
+        });
+      } else {
+        throw webgpuErr;
+      }
+    }
+    _cachedOrtSession = session;
+    _cachedOrtKey = `${onnxBuffer.byteLength}_${epUsed}`;
+  }
+
+  // Sample fixed (MNI152) and affine-prealigned moving (Pre-op MRI) on N^3 LIA 2mm grid centered on subcortex (0, -12, 0)
+  onProgress(`Sampling ${N}³ 2 mm LIA volumes for SynthMorph (${epUsed})...`);
+  await new Promise((r) => setTimeout(r, 10));
+  const sp = 2.0;
+  const center = [0, -12, 0];
+  const half = (N - 1) * 0.5;
+  const nVox = N * N * N;
+  const NN = N * N;
+  const movArr = new Float32Array(nVox);
+  const fixArr = new Float32Array(nVox);
+  const m = affineMniToNative;
+
+  let movMin = Infinity, movMax = -Infinity;
+  let fixMin = Infinity, fixMax = -Infinity;
+
+  // LIA voxel indices: i0 = L (-X), i1 = I (-Z), i2 = A (+Y)
+  for (let i0 = 0; i0 < N; i0++) {
+    const wx = center[0] + (half - i0) * sp;
+    for (let i1 = 0; i1 < N; i1++) {
+      const wz = center[2] + (half - i1) * sp;
+      const base = i0 * NN + i1 * N;
+      for (let i2 = 0; i2 < N; i2++) {
+        const wy = center[1] + (i2 - half) * sp;
+        const idx = base + i2;
+        const fv = sampleWorld(mniRefVol, wx, wy, wz);
+        const mx = m[0] * wx + m[1] * wy + m[2] * wz + m[3];
+        const my = m[4] * wx + m[5] * wy + m[6] * wz + m[7];
+        const mz = m[8] * wx + m[9] * wy + m[10] * wz + m[11];
+        const mv = sampleWorld(mriVol, mx, my, mz);
+        fixArr[idx] = fv;
+        movArr[idx] = mv;
+        if (fv < fixMin) fixMin = fv;
+        if (fv > fixMax) fixMax = fv;
+        if (mv < movMin) movMin = mv;
+        if (mv > movMax) movMax = mv;
+      }
+    }
+  }
+
+  const fixInv = 1 / Math.max(1e-5, fixMax - fixMin);
+  const movInv = 1 / Math.max(1e-5, movMax - movMin);
+  const inpFw = new Float32Array(2 * nVox);
+  const inpBw = new Float32Array(2 * nVox);
+  for (let i = 0; i < nVox; i++) {
+    const fn = (fixArr[i] - fixMin) * fixInv;
+    const mn = (movArr[i] - movMin) * movInv;
+    inpFw[i] = mn;
+    inpFw[nVox + i] = fn;
+    inpBw[i] = fn;
+    inpBw[nVox + i] = mn;
+  }
+
+  const inName = session.inputNames[0] || "images";
+  const outName = session.outputNames[0] || "svf";
+
+  onProgress(`Running SynthMorph ${epUsed} forward pass (1/2)...`);
+  await new Promise((r) => setTimeout(r, 10));
+  const resFw = await session.run({ [inName]: new ort.Tensor("float32", inpFw, [1, 2, N, N, N]) });
+  const svfFw = resFw[outName].data;
+
+  onProgress(`Running SynthMorph ${epUsed} symmetric pass (2/2)...`);
+  await new Promise((r) => setTimeout(r, 10));
+  const resBw = await session.run({ [inName]: new ort.Tensor("float32", inpBw, [1, 2, N, N, N]) });
+  const svfBw = resBw[outName].data;
+
+  // Antisymmetric SVF: 0.5 * (svf(mov, fix) - svf(fix, mov))
+  const v0 = new Float32Array(nVox);
+  const v1 = new Float32Array(nVox);
+  const v2 = new Float32Array(nVox);
+  for (let i = 0; i < nVox; i++) {
+    v0[i] = 0.5 * (svfFw[i] - svfBw[i]);
+    v1[i] = 0.5 * (svfFw[nVox + i] - svfBw[nVox + i]);
+    v2[i] = 0.5 * (svfFw[2 * nVox + i] - svfBw[2 * nVox + i]);
+  }
+
+  onProgress("Integrating diffeomorphic velocity field (Scaling & Squaring)...");
+  await new Promise((r) => setTimeout(r, 10));
+  const [dL, dI, dA] = integrateSVF(v0, v1, v2, N, 5);
+
+  // Convert LIA voxel displacements -> RAS-ordered (ix, iy, iz) displacement field in mm with 3-voxel edge taper
+  const dx = new Float32Array(nVox);
+  const dy = new Float32Array(nVox);
+  const dz = new Float32Array(nVox);
+  const clampMm = 16.0;
+  let maxDispMm = 0;
+  let subSum = 0, subCnt = 0;
+
+  for (let i0 = 0; i0 < N; i0++) {
+    const ix = N - 1 - i0;
+    const tx = Math.min(1, Math.min(i0, N - 1 - i0) / 3);
+    for (let i1 = 0; i1 < N; i1++) {
+      const iz = N - 1 - i1;
+      const tz = Math.min(1, Math.min(i1, N - 1 - i1) / 3);
+      const baseLia = i0 * NN + i1 * N;
+      for (let i2 = 0; i2 < N; i2++) {
+        const iy = i2;
+        const ty = Math.min(1, Math.min(i2, N - 1 - i2) / 3);
+        const taper = tx * ty * tz;
+        const liaIdx = baseLia + i2;
+        const rasIdx = ix * NN + iy * N + iz;
+
+        const vx = Math.max(-clampMm, Math.min(clampMm, -sp * dL[liaIdx])) * taper;
+        const vy = Math.max(-clampMm, Math.min(clampMm, sp * dA[liaIdx])) * taper;
+        const vz = Math.max(-clampMm, Math.min(clampMm, -sp * dI[liaIdx])) * taper;
+        dx[rasIdx] = vx;
+        dy[rasIdx] = vy;
+        dz[rasIdx] = vz;
+
+        const mag = Math.hypot(vx, vy, vz);
+        if (mag > maxDispMm) maxDispMm = mag;
+        if (Math.abs(ix - half) <= 12 && Math.abs(iy - half) <= 12 && Math.abs(iz - half) <= 12) {
+          subSum += mag;
+          subCnt++;
+        }
+      }
+    }
+  }
+
+  return {
+    warpField: { dx, dy, dz, N, center, spacing: sp },
+    gridSize: N,
+    epUsed,
+    maxDispMm: Math.round(maxDispMm * 10) / 10,
+    meanSubcortexDispMm: Math.round((subSum / Math.max(1, subCnt)) * 100) / 100,
+    elapsedMs: Math.round(performance.now() - t0),
+  };
+}
+
+function computeNMIWithWarp(fixedPts, fixedBins, movingVol, fixedToMovingMat, warpField, nBins) {
+  const hist = new Float64Array(nBins * nBins);
+  const hF = new Float64Array(nBins);
+  const hM = new Float64Array(nBins);
+  const m = fixedToMovingMat;
+  const p2 = movingVol.p2;
+  const invRange = 1 / Math.max(1e-5, movingVol.p98 - p2);
+  let count = 0;
+
+  for (let i = 0; i < fixedBins.length; i++) {
+    let fx = fixedPts[i * 3], fy = fixedPts[i * 3 + 1], fz = fixedPts[i * 3 + 2];
+    if (warpField) {
+      const [dx, dy, dz] = sampleWarpField(warpField, fx, fy, fz);
+      fx += dx; fy += dy; fz += dz;
+    }
+    const mx = m[0] * fx + m[1] * fy + m[2] * fz + m[3];
+    const my = m[4] * fx + m[5] * fy + m[6] * fz + m[7];
+    const mz = m[8] * fx + m[9] * fy + m[10] * fz + m[11];
+    const mv = sampleWorld(movingVol, mx, my, mz);
+    if (mv <= p2) continue;
+    let mb = Math.floor((mv - p2) * invRange * (nBins - 1));
+    if (mb < 0) mb = 0;
+    if (mb >= nBins) mb = nBins - 1;
+    const fb = fixedBins[i];
+    hist[fb * nBins + mb] += 1;
+    hF[fb] += 1;
+    hM[mb] += 1;
+    count++;
+  }
+  if (count < 80) return 0;
+  let H_F = 0, H_M = 0, H_FM = 0;
+  for (let i = 0; i < nBins; i++) {
+    if (hF[i] > 0) { const p = hF[i] / count; H_F -= p * Math.log(p); }
+    if (hM[i] > 0) { const p = hM[i] / count; H_M -= p * Math.log(p); }
+  }
+  for (let i = 0; i < nBins * nBins; i++) {
+    if (hist[i] > 0) { const p = hist[i] / count; H_FM -= p * Math.log(p); }
+  }
+  return H_FM > 1e-8 ? (H_F + H_M) / H_FM : 0;
+}
+
 export async function normalizeMRItoMNI(mriVol, mniRefVol, options = {}, onProgress = () => {}) {
   const t0 = performance.now();
   const nBins = 24;
-
-  // Optional WebGPU ONNX SynthMorph hook if user supplies a converted .onnx model
-  if (options.onnxModelBuffer) {
-    onProgress("Checking WebGPU + ONNX Runtime for SynthMorph...");
-    try {
-      const ort = await import("https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.mjs");
-      const ep = navigator.gpu ? ["webgpu", "wasm"] : ["wasm"];
-      const session = await ort.InferenceSession.create(options.onnxModelBuffer, { executionProviders: ep });
-      onProgress(`SynthMorph ONNX loaded (${ep[0].toUpperCase()}) — running affine pre-align + warp...`);
-      // Store session info; fall through to affine pre-alignment which feeds the warp
-      options._ortSession = session;
-    } catch (err) {
-      console.warn("WebGPU ONNX SynthMorph fallback to built-in multi-resolution engine:", err);
-    }
-  }
 
   const cMni = estimateCentroid(mniRefVol);
   const cMri = estimateCentroid(mriVol);
@@ -571,18 +855,46 @@ export async function normalizeMRItoMNI(mriVol, mniRefVol, options = {}, onProgr
   bestScore = computeNMI(sub.pts, sub.bins, mriVol, buildAffineMat(params), nBins);
   opt(sub, ["tx", "ty", "tz", "rx", "ry", "rz", "sx", "sy", "sz"], [{ t: 0.5, r: 0.4, s: 0.01 }, { t: 0.2, r: 0.2, s: 0.005 }]);
 
+  const affineMat = buildAffineMat(params);
+  let warpField = null;
+  let engine = "Multi-Resolution Subcortical 12-DOF";
+  let synthStats = null;
+
+  if (options.onnxModelBuffer) {
+    try {
+      const sm = await runSynthMorphWebGPU(mriVol, mniRefVol, affineMat, options.onnxModelBuffer, onProgress);
+      warpField = sm.warpField;
+      synthStats = {
+        epUsed: sm.epUsed,
+        gridSize: sm.gridSize,
+        maxDispMm: sm.maxDispMm,
+        meanSubcortexDispMm: sm.meanSubcortexDispMm,
+        elapsedMs: sm.elapsedMs,
+      };
+      const warpedNmi = computeNMIWithWarp(sub.pts, sub.bins, mriVol, affineMat, warpField, nBins);
+      if (warpedNmi > 0) bestScore = warpedNmi;
+      engine = `SynthMorph FP16 (${sm.epUsed}, ${sm.gridSize}³, Δ̄=${sm.meanSubcortexDispMm}mm)`;
+    } catch (err) {
+      console.warn("SynthMorph WebGPU/WASM failed, keeping 12-DOF Subcortical:", err);
+      onProgress(`SynthMorph fallback to 12-DOF (${err.message})`);
+      engine = "12-DOF Subcortical (SynthMorph fallback)";
+    }
+  }
+
   return {
     params,
-    mniToNativeMriMat: buildAffineMat(params),
+    mniToNativeMriMat: affineMat,
+    warpField,
+    synthStats,
     nmiBefore: Math.round(nmiBefore * 1000) / 1000,
     nmiAfter: Math.round(bestScore * 1000) / 1000,
-    engine: options._ortSession ? "WebGPU SynthMorph + Subcortical Affine" : "Multi-Resolution Subcortical 12-DOF",
+    engine,
     elapsedMs: Math.round(performance.now() - t0),
   };
 }
 
-// ---- Stage 4: Resample Warped Patient Volume to FOCUS Subcortical Grid (with Mini-WarpDrive Nudge) ----
-export function resampleToSubcortexGrid(srcVol, mniToSrcMat, gridMeta, warpNudge, isCT = false) {
+// ---- Stage 4: Resample Warped Patient Volume to FOCUS Subcortical Grid (with SynthMorph Warp + Mini-WarpDrive Nudge) ----
+export function resampleToSubcortexGrid(srcVol, mniToSrcMat, gridMeta, warpNudge, isCT = false, warpField = null) {
   const [nx, ny, nz] = gridMeta.shape;
   const [sx, sy, sz] = gridMeta.spacing;
   const [ox, oy, oz] = gridMeta.origin;
@@ -606,6 +918,10 @@ export function resampleToSubcortexGrid(srcVol, mniToSrcMat, gridMeta, warpNudge
       for (let iz = 0; iz < nz; iz += st) {
         const z0 = oz + iz * sz;
         let wx = x0, wy = y0, wz = z0;
+        if (warpField) {
+          const [wdx, wdy, wdz] = sampleWarpField(warpField, wx, wy, wz);
+          wx += wdx; wy += wdy; wz += wdz;
+        }
         if (hasNudge) {
           const d2 = (wx - warpNudge.cx) ** 2 + (wy - warpNudge.cy) ** 2 + (wz - warpNudge.cz) ** 2;
           const w = Math.exp(-d2 * invTwoSig2);
@@ -685,7 +1001,7 @@ function fitLeadPCA(points) {
   };
 }
 
-export function reconstructLeadsFromCT(ctVol, mniToCtMat, warpNudge, huThreshold = 1800) {
+export function reconstructLeadsFromCT(ctVol, mniToCtMat, warpNudge, huThreshold = 1800, warpField = null) {
   const leftPts = [];
   const rightPts = [];
   const allVisPts = [];
@@ -699,6 +1015,10 @@ export function reconstructLeadsFromCT(ctVol, mniToCtMat, warpNudge, huThreshold
     for (let y = -28; y <= 14; y += step) {
       for (let z = -18; z <= 26; z += step) {
         let wx = x, wy = y, wz = z;
+        if (warpField) {
+          const [wdx, wdy, wdz] = sampleWarpField(warpField, wx, wy, wz);
+          wx += wdx; wy += wdy; wz += wdz;
+        }
         if (hasNudge) {
           const d2 = (wx - warpNudge.cx) ** 2 + (wy - warpNudge.cy) ** 2 + (wz - warpNudge.cz) ** 2;
           const w = Math.exp(-d2 * invTwoSig2);
@@ -731,7 +1051,7 @@ export function reconstructLeadsFromCT(ctVol, mniToCtMat, warpNudge, huThreshold
 }
 
 // ---- Stage 5b: Automatic 3D DBS Lead Reconstruction from Post-op MRI (Dark Susceptibility Void) ----
-export function reconstructLeadsFromPostopMRI(postMriVol, preMriVol, mniToPostMat, mniToPreMat, warpNudge, voidCutoff = 0.25) {
+export function reconstructLeadsFromPostopMRI(postMriVol, preMriVol, mniToPostMat, mniToPreMat, warpNudge, voidCutoff = 0.25, warpField = null) {
   const leftPts = [];
   const rightPts = [];
   const allVisPts = [];
@@ -751,6 +1071,10 @@ export function reconstructLeadsFromPostopMRI(postMriVol, preMriVol, mniToPostMa
     for (let y = -28; y <= 14; y += step) {
       for (let z = -18; z <= 26; z += step) {
         let wx = x, wy = y, wz = z;
+        if (warpField) {
+          const [wdx, wdy, wdz] = sampleWarpField(warpField, wx, wy, wz);
+          wx += wdx; wy += wdy; wz += wdz;
+        }
         if (hasNudge) {
           const d2 = (wx - warpNudge.cx) ** 2 + (wy - warpNudge.cy) ** 2 + (wz - warpNudge.cz) ** 2;
           const w = Math.exp(-d2 * invTwoSig2);

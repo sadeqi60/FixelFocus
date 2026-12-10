@@ -67,12 +67,12 @@ cd FixelFocus
 uv run marimo run focus_fixel_notebook.py
 ```
 
-### 3. Optional: WebGPU ONNX SynthMorph Export
-To run a pretrained SynthMorph model via WebGPU in the `Patient` tab, export your SavedModel to FP16 ONNX using the bundled helper:
+### 3. Built-in WebGPU SynthMorph v3 (Nonlinear Diffeomorphic Registration)
+**Focus on Fixel** includes a pre-converted, folded **Harvard Martinos SynthMorph v3 FP16** ONNX model (`focus_fixel_app/models/synthmorph_fp16.onnx`, 50.7 MB, `λ = 0.5`). Select **`Built-in SynthMorph FP16 (WebGPU)`** under **Controls → Patient → Norm Engine** to run symmetric 3D nonlinear diffeomorphic registration directly in your browser's GPU (lazy-loaded once and cached in RAM). To rebuild from official `.h5` weights or customize smoothness `λ`:
 ```bash
-python tools/export_synthmorph_onnx.py --saved-model /path/to/synthmorph_savedmodel --out synthmorph_fp16.onnx
+uv run --with h5py --with numpy --with torch --with onnx \
+  python tools/export_synthmorph_onnx.py --h5 synthmorph.deform.3.h5 --out focus_fixel_app/models/synthmorph_fp16.onnx --hyper 0.5
 ```
-Then load `synthmorph_fp16.onnx` directly in the **Patient** tab.
 
 ---
 
@@ -107,6 +107,8 @@ FixelFocus/
 If you use **Focus on Fixel** or the underlying **FOCUS Atlas** in academic work, please cite:
 
 > Friedrich, H., Sahin, I. A., Alho, E. J. L., Rajamani, N., Holanda, V. M., Oxenford, S., et al. (2027). **A precise atlas of the human subcortex**. *Neuron*, 115, 1–17. https://doi.org/10.1016/j.neuron.2026.11.003
+>
+> Hoffmann, M., Hoopes, A., Greve, D. N., Fischl, B., & Dalca, A. V. (2024). **Anatomy-aware and acquisition-agnostic joint registration with SynthMorph**. *Imaging Neuroscience*, 2, 1–33. https://doi.org/10.1162/imag_a_00197
 
 ```bibtex
 @article{friedrich2027focus,
