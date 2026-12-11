@@ -179,6 +179,499 @@ export async function parseNiftiFile(file) {
   return buildVolumeObject(file.name, [nx, ny, nz], [dx, dy, dz], affine, data, "F");
 }
 
+// ---- Stage 1b: Universal Neuroimaging Loader (NIfTI-1/2, DICOM Series/Folder/ZIP, NRRD, FreeSurfer MGH/MGZ, Analyze) ----
+function parseNifti2Buffer(name, buf) {
+  const dv = new DataView(buf);
+  const le = dv.getInt32(0, true) === 540;
+  if (!le && dv.getInt32(0, false) !== 540) throw new Error(`Invalid NIfTI-2 header in ${name}`);
+  const datatype = dv.getInt16(12, le);
+  const nx = Number(dv.getBigInt64(24, le));
+  const ny = Number(dv.getBigInt64(32, le));
+  const nz = Number(dv.getBigInt64(40, le));
+  const dx = Math.abs(dv.getFloat64(112, le)) || 1;
+  const dy = Math.abs(dv.getFloat64(120, le)) || 1;
+  const dz = Math.abs(dv.getFloat64(128, le)) || 1;
+  const voxOffset = Math.max(544, Number(dv.getBigInt64(168, le)));
+  let sclSlope = dv.getFloat64(176, le);
+  let sclInter = dv.getFloat64(184, le);
+  if (!Number.isFinite(sclSlope) || sclSlope === 0) sclSlope = 1;
+  if (!Number.isFinite(sclInter)) sclInter = 0;
+  const sformCode = dv.getInt32(348, le);
+  let affine = mat4Identity();
+  if (sformCode > 0) {
+    affine = new Float64Array([
+      dv.getFloat64(400, le), dv.getFloat64(408, le), dv.getFloat64(416, le), dv.getFloat64(424, le),
+      dv.getFloat64(432, le), dv.getFloat64(440, le), dv.getFloat64(448, le), dv.getFloat64(456, le),
+      dv.getFloat64(464, le), dv.getFloat64(472, le), dv.getFloat64(480, le), dv.getFloat64(488, le),
+      0, 0, 0, 1,
+    ]);
+  } else {
+    affine[0] = dx; affine[5] = dy; affine[10] = dz;
+    affine[3] = -(nx * dx) / 2; affine[7] = -(ny * dy) / 2; affine[11] = -(nz * dz) / 2;
+  }
+  const nVox = nx * ny * nz;
+  const data = new Float32Array(nVox);
+  if (datatype === 2) {
+    const src = new Uint8Array(buf, voxOffset, nVox);
+    for (let i = 0; i < nVox; i++) data[i] = src[i] * sclSlope + sclInter;
+  } else if (datatype === 4) {
+    for (let i = 0; i < nVox; i++) data[i] = dv.getInt16(voxOffset + i * 2, le) * sclSlope + sclInter;
+  } else if (datatype === 512) {
+    for (let i = 0; i < nVox; i++) data[i] = dv.getUint16(voxOffset + i * 2, le) * sclSlope + sclInter;
+  } else if (datatype === 8) {
+    for (let i = 0; i < nVox; i++) data[i] = dv.getInt32(voxOffset + i * 4, le) * sclSlope + sclInter;
+  } else if (datatype === 16) {
+    for (let i = 0; i < nVox; i++) data[i] = dv.getFloat32(voxOffset + i * 4, le) * sclSlope + sclInter;
+  } else if (datatype === 64) {
+    for (let i = 0; i < nVox; i++) data[i] = dv.getFloat64(voxOffset + i * 8, le) * sclSlope + sclInter;
+  } else {
+    throw new Error(`Unsupported NIfTI-2 datatype code: ${datatype}`);
+  }
+  return buildVolumeObject(name, [nx, ny, nz], [dx, dy, dz], affine, data, "F");
+}
+
+async function parseNrrdBuffer(name, buf) {
+  const u8 = new Uint8Array(buf);
+  let hdrEnd = -1;
+  for (let i = 0; i < Math.min(u8.length - 3, 65536); i++) {
+    if (u8[i] === 10 && u8[i + 1] === 10) { hdrEnd = i + 2; break; }
+    if (u8[i] === 13 && u8[i + 1] === 10 && u8[i + 2] === 13 && u8[i + 3] === 10) { hdrEnd = i + 4; break; }
+  }
+  if (hdrEnd < 0) throw new Error(`Invalid NRRD header in ${name}`);
+  const hdrText = new TextDecoder().decode(u8.subarray(0, hdrEnd));
+  const fields = {};
+  for (const line of hdrText.split(/\r?\n/)) {
+    if (!line || line.startsWith("#")) continue;
+    const idx = line.indexOf(":");
+    if (idx > 0 && line[idx + 1] !== "=") {
+      fields[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim();
+    }
+  }
+  const sizes = (fields["sizes"] || "").split(/\s+/).map(Number).filter(Number.isFinite);
+  if (sizes.length < 3) throw new Error(`NRRD must be 3D (got sizes=${fields["sizes"]})`);
+  const [nx, ny, nz] = sizes;
+  const enc = (fields["encoding"] || "raw").toLowerCase();
+  const le = (fields["endian"] || "little").toLowerCase() !== "big";
+  const type = (fields["type"] || "float").toLowerCase();
+  const space = (fields["space"] || "left-posterior-superior").toLowerCase();
+  const lpsToRas = space.includes("left") && space.includes("posterior");
+
+  let payload = buf.slice(hdrEnd);
+  if (enc === "gzip" || enc === "gz") payload = await maybeGunzip(payload);
+  else if (enc !== "raw") throw new Error(`Unsupported NRRD encoding: ${enc} (use raw or gzip)`);
+
+  let affine = mat4Identity();
+  let spacing = [1, 1, 1];
+  const dirStr = fields["space directions"];
+  const origStr = fields["space origin"];
+  if (dirStr) {
+    const vecs = [...dirStr.matchAll(/\(([^)]+)\)/g)].map((m) => m[1].split(",").map(Number));
+    if (vecs.length >= 3) {
+      const sx = lpsToRas ? -1 : 1, sy = lpsToRas ? -1 : 1;
+      affine = new Float64Array([
+        vecs[0][0] * sx, vecs[1][0] * sx, vecs[2][0] * sx, 0,
+        vecs[0][1] * sy, vecs[1][1] * sy, vecs[2][1] * sy, 0,
+        vecs[0][2],      vecs[1][2],      vecs[2][2],      0,
+        0, 0, 0, 1,
+      ]);
+      spacing = [
+        Math.hypot(vecs[0][0], vecs[0][1], vecs[0][2]) || 1,
+        Math.hypot(vecs[1][0], vecs[1][1], vecs[1][2]) || 1,
+        Math.hypot(vecs[2][0], vecs[2][1], vecs[2][2]) || 1,
+      ];
+    }
+  }
+  if (origStr) {
+    const m = origStr.match(/\(([^)]+)\)/);
+    if (m) {
+      const o = m[1].split(",").map(Number);
+      affine[3] = lpsToRas ? -o[0] : o[0];
+      affine[7] = lpsToRas ? -o[1] : o[1];
+      affine[11] = o[2];
+    }
+  }
+
+  const dv = new DataView(payload);
+  const nVox = nx * ny * nz;
+  const data = new Float32Array(nVox);
+  if (type === "uchar" || type === "uint8" || type === "unsigned char") {
+    const src = new Uint8Array(payload, 0, nVox);
+    for (let i = 0; i < nVox; i++) data[i] = src[i];
+  } else if (type === "short" || type === "int16" || type === "signed short") {
+    for (let i = 0; i < nVox; i++) data[i] = dv.getInt16(i * 2, le);
+  } else if (type === "ushort" || type === "uint16" || type === "unsigned short") {
+    for (let i = 0; i < nVox; i++) data[i] = dv.getUint16(i * 2, le);
+  } else if (type === "int" || type === "int32") {
+    for (let i = 0; i < nVox; i++) data[i] = dv.getInt32(i * 4, le);
+  } else if (type === "float") {
+    for (let i = 0; i < nVox; i++) data[i] = dv.getFloat32(i * 4, le);
+  } else if (type === "double") {
+    for (let i = 0; i < nVox; i++) data[i] = dv.getFloat64(i * 8, le);
+  } else {
+    throw new Error(`Unsupported NRRD voxel type: ${type}`);
+  }
+  return buildVolumeObject(name, [nx, ny, nz], spacing, affine, data, "F");
+}
+
+function parseMghBuffer(name, buf) {
+  const dv = new DataView(buf);
+  const version = dv.getInt32(0, false);
+  if (version !== 1) throw new Error(`Invalid FreeSurfer MGH/MGZ header in ${name}`);
+  const nx = dv.getInt32(4, false);
+  const ny = dv.getInt32(8, false);
+  const nz = dv.getInt32(12, false);
+  const dtype = dv.getInt32(20, false); // 0=uchar, 1=int, 3=float, 4=short
+  const rasGood = dv.getInt16(28, false);
+  let dx = 1, dy = 1, dz = 1;
+  let affine = mat4Identity();
+  if (rasGood) {
+    dx = Math.abs(dv.getFloat32(30, false)) || 1;
+    dy = Math.abs(dv.getFloat32(34, false)) || 1;
+    dz = Math.abs(dv.getFloat32(38, false)) || 1;
+    const xR = dv.getFloat32(42, false), xA = dv.getFloat32(46, false), xS = dv.getFloat32(50, false);
+    const yR = dv.getFloat32(54, false), yA = dv.getFloat32(58, false), yS = dv.getFloat32(62, false);
+    const zR = dv.getFloat32(66, false), zA = dv.getFloat32(70, false), zS = dv.getFloat32(74, false);
+    const cR = dv.getFloat32(78, false), cA = dv.getFloat32(82, false), cS = dv.getFloat32(86, false);
+    const cx = nx / 2, cy = ny / 2, cz = nz / 2;
+    const m00 = xR * dx, m01 = yR * dy, m02 = zR * dz;
+    const m10 = xA * dx, m11 = yA * dy, m12 = zA * dz;
+    const m20 = xS * dx, m21 = yS * dy, m22 = zS * dz;
+    affine = new Float64Array([
+      m00, m01, m02, cR - (m00 * cx + m01 * cy + m02 * cz),
+      m10, m11, m12, cA - (m10 * cx + m11 * cy + m12 * cz),
+      m20, m21, m22, cS - (m20 * cx + m21 * cy + m22 * cz),
+      0, 0, 0, 1,
+    ]);
+  }
+  const off = 284;
+  const nVox = nx * ny * nz;
+  const data = new Float32Array(nVox);
+  if (dtype === 0) {
+    const src = new Uint8Array(buf, off, nVox);
+    for (let i = 0; i < nVox; i++) data[i] = src[i];
+  } else if (dtype === 4) {
+    for (let i = 0; i < nVox; i++) data[i] = dv.getInt16(off + i * 2, false);
+  } else if (dtype === 1) {
+    for (let i = 0; i < nVox; i++) data[i] = dv.getInt32(off + i * 4, false);
+  } else if (dtype === 3) {
+    for (let i = 0; i < nVox; i++) data[i] = dv.getFloat32(off + i * 4, false);
+  } else {
+    throw new Error(`Unsupported MGH/MGZ datatype code: ${dtype}`);
+  }
+  return buildVolumeObject(name, [nx, ny, nz], [dx, dy, dz], affine, data, "F");
+}
+
+// Pure-JS DICOM Slice Parser (Explicit VR LE/BE & Implicit VR LE) -> exact LPS->RAS 3D volume
+const EXPLICIT_LONG_VRS = new Set(["OB", "OD", "OF", "OL", "OW", "SQ", "UC", "UN", "UR", "UT"]);
+const VALID_VRS = new Set([
+  "AE", "AS", "AT", "CS", "DA", "DS", "DT", "FL", "FD", "IS", "LO", "LT", "OB", "OD",
+  "OF", "OL", "OW", "PN", "SH", "SL", "SQ", "SS", "ST", "TM", "UC", "UI", "UL", "UN", "UR", "US", "UT",
+]);
+
+function parseSingleDicomSlice(buf) {
+  const u8 = new Uint8Array(buf);
+  const dv = new DataView(buf);
+  let pos = 0;
+  let hasDicm = u8.length > 132 && u8[128] === 68 && u8[129] === 73 && u8[130] === 67 && u8[131] === 77;
+  if (hasDicm) pos = 132;
+
+  let transferSyntax = "1.2.840.10008.1.2.1"; // default Explicit VR LE
+  let le = true;
+  let explicit = true;
+  const meta = {
+    rows: 0, cols: 0, bitsAlloc: 16, pixelRep: 0, frames: 1,
+    pixelSpacing: [1, 1], sliceThickness: 1, spacingBetween: 0,
+    ipp: null, iop: [1, 0, 0, 0, 1, 0],
+    slope: 1, intercept: 0, instanceNum: 0, seriesDesc: "", modality: "",
+    pixelOffset: -1, pixelLength: 0, encapsulated: false,
+  };
+  const dec = new TextDecoder("latin1");
+
+  const readStr = (o, len) => dec.decode(u8.subarray(o, o + len)).replace(/\0+$/, "").trim();
+  const readNumArr = (o, len) => readStr(o, len).split("\\").map(Number).filter(Number.isFinite);
+
+  while (pos + 8 <= u8.length) {
+    const group = dv.getUint16(pos, group0002(pos, le));
+    const elem = dv.getUint16(pos + 2, group0002(pos, le));
+    // Group 0002 meta header is always Explicit VR Little Endian
+    const isMeta = group === 0x0002;
+    const useLe = isMeta ? true : le;
+    let useExp = isMeta ? true : explicit;
+
+    let vr = "";
+    let valLen = 0;
+    let valPos = 0;
+
+    if (useExp) {
+      const c0 = u8[pos + 4], c1 = u8[pos + 5];
+      const cand = String.fromCharCode(c0, c1);
+      if (VALID_VRS.has(cand)) {
+        vr = cand;
+        if (EXPLICIT_LONG_VRS.has(vr)) {
+          if (pos + 12 > u8.length) break;
+          valLen = dv.getUint32(pos + 8, useLe);
+          valPos = pos + 12;
+        } else {
+          valLen = dv.getUint16(pos + 6, useLe);
+          valPos = pos + 8;
+        }
+      } else {
+        // Fallback to Implicit VR LE
+        useExp = false;
+        valLen = dv.getUint32(pos + 4, useLe);
+        valPos = pos + 8;
+      }
+    } else {
+      valLen = dv.getUint32(pos + 4, useLe);
+      valPos = pos + 8;
+    }
+
+    // Handle PixelData (7FE0,0010)
+    if (group === 0x7FE0 && elem === 0x0010) {
+      if (valLen === 0xFFFFFFFF) {
+        meta.encapsulated = true;
+      } else {
+        meta.pixelOffset = valPos;
+        meta.pixelLength = valLen;
+      }
+      break;
+    }
+
+    // Skip undefined-length sequences (SQ) cleanly
+    if (valLen === 0xFFFFFFFF) {
+      let scan = valPos;
+      let depth = 1;
+      while (scan + 8 <= u8.length && depth > 0) {
+        const sg = dv.getUint16(scan, useLe);
+        const se = dv.getUint16(scan + 2, useLe);
+        if (sg === 0xFFFE && se === 0xE0DD) { depth--; scan += 8; }
+        else if (sg === 0xFFFE && se === 0xE000) {
+          const itemLen = dv.getUint32(scan + 4, useLe);
+          scan += itemLen === 0xFFFFFFFF ? 8 : 8 + itemLen;
+        } else if (sg === 0xFFFE && se === 0xE00D) { scan += 8; }
+        else { scan += 2; }
+      }
+      pos = scan;
+      continue;
+    }
+
+    if (valPos + valLen > u8.length) break;
+
+    if (group === 0x0002 && elem === 0x0010) {
+      transferSyntax = readStr(valPos, valLen);
+      if (transferSyntax === "1.2.840.10008.1.2") { explicit = false; le = true; }
+      else if (transferSyntax === "1.2.840.10008.1.2.2") { explicit = true; le = false; }
+      else { explicit = true; le = true; }
+    } else if (group === 0x0008 && elem === 0x0060) meta.modality = readStr(valPos, valLen);
+    else if (group === 0x0008 && elem === 0x103E) meta.seriesDesc = readStr(valPos, valLen);
+    else if (group === 0x0018 && elem === 0x0050) { const v = parseFloat(readStr(valPos, valLen)); if (Number.isFinite(v) && v > 0) meta.sliceThickness = v; }
+    else if (group === 0x0018 && elem === 0x0088) { const v = parseFloat(readStr(valPos, valLen)); if (Number.isFinite(v) && v > 0) meta.spacingBetween = v; }
+    else if (group === 0x0020 && elem === 0x0013) { const v = parseInt(readStr(valPos, valLen), 10); if (Number.isFinite(v)) meta.instanceNum = v; }
+    else if (group === 0x0020 && elem === 0x0032) { const a = readNumArr(valPos, valLen); if (a.length >= 3) meta.ipp = a.slice(0, 3); }
+    else if (group === 0x0020 && elem === 0x0037) { const a = readNumArr(valPos, valLen); if (a.length >= 6) meta.iop = a.slice(0, 6); }
+    else if (group === 0x0028 && elem === 0x0008) { const v = parseInt(readStr(valPos, valLen), 10); if (Number.isFinite(v) && v > 1) meta.frames = v; }
+    else if (group === 0x0028 && elem === 0x0010) meta.rows = dv.getUint16(valPos, useLe);
+    else if (group === 0x0028 && elem === 0x0011) meta.cols = dv.getUint16(valPos, useLe);
+    else if (group === 0x0028 && elem === 0x0030) { const a = readNumArr(valPos, valLen); if (a.length >= 2) meta.pixelSpacing = a.slice(0, 2); }
+    else if (group === 0x0028 && elem === 0x0100) meta.bitsAlloc = dv.getUint16(valPos, useLe);
+    else if (group === 0x0028 && elem === 0x0103) meta.pixelRep = dv.getUint16(valPos, useLe);
+    else if (group === 0x0028 && elem === 0x1052) { const v = parseFloat(readStr(valPos, valLen)); if (Number.isFinite(v)) meta.intercept = v; }
+    else if (group === 0x0028 && elem === 0x1053) { const v = parseFloat(readStr(valPos, valLen)); if (Number.isFinite(v) && v !== 0) meta.slope = v; }
+
+    pos = valPos + valLen;
+  }
+
+  function group0002(p, curLe) {
+    // Peek group in LE first; if 0x0002, always LE
+    return dv.getUint16(p, true) === 0x0002 ? true : curLe;
+  }
+
+  meta.le = le;
+  meta.buf = buf;
+  return meta;
+}
+
+async function parseDicomFiles(files, onProgress = () => {}) {
+  const slices = [];
+  for (let i = 0; i < files.length; i++) {
+    if (i % 25 === 0) onProgress(`Reading DICOM slice ${i + 1} / ${files.length}...`);
+    const buf = await files[i].arrayBuffer();
+    if (buf.byteLength < 136) continue;
+    const s = parseSingleDicomSlice(buf);
+    if (s.encapsulated) {
+      throw new Error("Compressed (JPEG/JPEG2000/RLE) DICOM detected. Please export uncompressed DICOM or convert to .nii.gz via dcm2niix.");
+    }
+    if (s.rows > 0 && s.cols > 0 && s.pixelOffset >= 0) {
+      slices.push(s);
+    }
+  }
+  if (slices.length === 0) throw new Error("No valid uncompressed DICOM image slices found.");
+
+  // Keep only slices matching the dominant (rows, cols) in case scout/localizer slices were mixed in
+  const dimCounts = new Map();
+  for (const s of slices) {
+    const k = `${s.cols}x${s.rows}`;
+    dimCounts.set(k, (dimCounts.get(k) || 0) + 1);
+  }
+  let bestKey = "", bestCnt = 0;
+  for (const [k, c] of dimCounts.entries()) { if (c > bestCnt) { bestCnt = c; bestKey = k; } }
+  const good = slices.filter((s) => `${s.cols}x${s.rows}` === bestKey);
+
+  // Slice normal vector in DICOM LPS: n = rowDir x colDir
+  const iop = good[0].iop || [1, 0, 0, 0, 1, 0];
+  const rDir = [iop[0], iop[1], iop[2]];
+  const cDir = [iop[3], iop[4], iop[5]];
+  const nDir = [
+    rDir[1] * cDir[2] - rDir[2] * cDir[1],
+    rDir[2] * cDir[0] - rDir[0] * cDir[2],
+    rDir[0] * cDir[1] - rDir[1] * cDir[0],
+  ];
+
+  // Sort slices along normal vector via ImagePositionPatient (fallback to InstanceNumber)
+  if (good.every((s) => s.ipp)) {
+    good.sort((a, b) => {
+      const pa = a.ipp[0] * nDir[0] + a.ipp[1] * nDir[1] + a.ipp[2] * nDir[2];
+      const pb = b.ipp[0] * nDir[0] + b.ipp[1] * nDir[1] + b.ipp[2] * nDir[2];
+      return pa - pb;
+    });
+  } else {
+    good.sort((a, b) => a.instanceNum - b.instanceNum);
+  }
+
+  const nx = good[0].cols;
+  const ny = good[0].rows;
+  const isMultiFrame = good.length === 1 && good[0].frames > 1;
+  const nz = isMultiFrame ? good[0].frames : good.length;
+  const rowSp = good[0].pixelSpacing[0] || 1; // spacing along rows (Y)
+  const colSp = good[0].pixelSpacing[1] || 1; // spacing along cols (X)
+  let dz = good[0].spacingBetween || good[0].sliceThickness || 1;
+
+  // Build exact DICOM LPS -> NIfTI RAS+ affine (negate X & Y to map LPS -> RAS+)
+  let sxVec = [rDir[0] * colSp, rDir[1] * colSp, rDir[2] * colSp];
+  let syVec = [cDir[0] * rowSp, cDir[1] * rowSp, cDir[2] * rowSp];
+  let szVec = [nDir[0] * dz, nDir[1] * dz, nDir[2] * dz];
+  let originLps = good[0].ipp ? [...good[0].ipp] : [-(nx * colSp) / 2, -(ny * rowSp) / 2, -(nz * dz) / 2];
+
+  if (!isMultiFrame && nz > 1 && good[0].ipp && good[nz - 1].ipp) {
+    const first = good[0].ipp, last = good[nz - 1].ipp;
+    szVec = [(last[0] - first[0]) / (nz - 1), (last[1] - first[1]) / (nz - 1), (last[2] - first[2]) / (nz - 1)];
+    dz = Math.hypot(szVec[0], szVec[1], szVec[2]) || dz;
+  }
+
+  const affine = new Float64Array([
+    -sxVec[0], -syVec[0], -szVec[0], -originLps[0],
+    -sxVec[1], -syVec[1], -szVec[1], -originLps[1],
+     sxVec[2],  syVec[2],  szVec[2],  originLps[2],
+    0, 0, 0, 1,
+  ]);
+
+  const nSliceVox = nx * ny;
+  const data = new Float32Array(nSliceVox * nz);
+  for (let z = 0; z < nz; z++) {
+    const sl = isMultiFrame ? good[0] : good[z];
+    const dv = new DataView(sl.buf);
+    const bytesPerPx = sl.bitsAlloc === 8 ? 1 : 2;
+    const baseOff = sl.pixelOffset + (isMultiFrame ? z * nSliceVox * bytesPerPx : 0);
+    const dstOff = z * nSliceVox;
+    const slope = sl.slope || 1, inter = sl.intercept || 0;
+    if (sl.bitsAlloc === 8) {
+      const src = new Uint8Array(sl.buf, baseOff, nSliceVox);
+      for (let i = 0; i < nSliceVox; i++) data[dstOff + i] = src[i] * slope + inter;
+    } else if (sl.pixelRep === 1) {
+      for (let i = 0; i < nSliceVox; i++) data[dstOff + i] = dv.getInt16(baseOff + i * 2, sl.le) * slope + inter;
+    } else {
+      for (let i = 0; i < nSliceVox; i++) data[dstOff + i] = dv.getUint16(baseOff + i * 2, sl.le) * slope + inter;
+    }
+  }
+
+  const label = good[0].seriesDesc
+    ? `${good[0].seriesDesc} (${nz} DICOM)`
+    : `${good[0].modality || "DICOM"}_Series (${nz} slices)`;
+  return buildVolumeObject(label, [nx, ny, nz], [colSp, rowSp, dz], affine, data, "F");
+}
+
+// Universal entry point: accepts FileList / Array<File> of NIfTI-1/2, DICOM series/folder, DICOM ZIP, NRRD, MGH/MGZ, Analyze
+export async function parseMedicalImageFiles(fileList, onProgress = () => {}) {
+  const files = Array.from(fileList || []).filter((f) => f && f.size > 0 && !f.name.startsWith("."));
+  if (!files.length) throw new Error("No files selected.");
+
+  // 1. Single ZIP archive (e.g. zipped DICOM folder or zipped NIfTI)
+  if (files.length === 1 && files[0].name.toLowerCase().endsWith(".zip")) {
+    onProgress(`Unpacking ${files[0].name}...`);
+    const { default: JSZip } = await import("https://esm.sh/jszip@3.10.1");
+    const zip = await JSZip.loadAsync(await files[0].arrayBuffer());
+    const unpacked = [];
+    for (const [path, entry] of Object.entries(zip.files)) {
+      if (entry.dir || path.includes("__MACOSX") || path.split("/").pop().startsWith(".")) continue;
+      const ab = await entry.async("arraybuffer");
+      unpacked.push({ name: path.split("/").pop(), size: ab.byteLength, arrayBuffer: async () => ab });
+    }
+    if (!unpacked.length) throw new Error("ZIP archive is empty.");
+    return await parseMedicalImageFiles(unpacked, onProgress);
+  }
+
+  // 2. Analyze 7.5 (.hdr + .img pair)
+  const hdrFile = files.find((f) => f.name.toLowerCase().endsWith(".hdr"));
+  const imgFile = files.find((f) => f.name.toLowerCase().endsWith(".img"));
+  if (hdrFile && imgFile) {
+    const hb = new Uint8Array(await hdrFile.arrayBuffer());
+    const ib = new Uint8Array(await imgFile.arrayBuffer());
+    const merged = new Uint8Array(352 + ib.byteLength);
+    merged.set(hb.subarray(0, Math.min(348, hb.byteLength)), 0);
+    merged.set(ib, 352);
+    return await parseNiftiFile({ name: hdrFile.name, arrayBuffer: async () => merged.buffer });
+  }
+
+  // 3. Multiple files -> check if NIfTI/NRRD/MGZ is inside, otherwise treat as DICOM series!
+  if (files.length > 1) {
+    const singleVol = files.find((f) => /\.(nii(\.gz)?|nrrd|mgz|mgh)$/i.test(f.name));
+    if (singleVol && files.length <= 2) {
+      return await parseMedicalImageFiles([singleVol], onProgress);
+    }
+    return await parseDicomFiles(files, onProgress);
+  }
+
+  // 4. Single file -> detect format by extension & magic bytes
+  const f = files[0];
+  const low = f.name.toLowerCase();
+  const rawBuf = await f.arrayBuffer();
+  const u8 = new Uint8Array(rawBuf);
+
+  // Check DICOM magic ("DICM" at offset 128) or .dcm/.ima extension
+  const isDicmMagic = u8.length > 132 && u8[128] === 68 && u8[129] === 73 && u8[130] === 67 && u8[131] === 77;
+  if (isDicmMagic || low.endsWith(".dcm") || low.endsWith(".ima")) {
+    return await parseDicomFiles([{ name: f.name, size: rawBuf.byteLength, arrayBuffer: async () => rawBuf }], onProgress);
+  }
+
+  // Check NRRD ("NRRD000")
+  const isNrrdMagic = u8.length > 7 && u8[0] === 78 && u8[1] === 82 && u8[2] === 82 && u8[3] === 68;
+  if (isNrrdMagic || low.endsWith(".nrrd")) {
+    return await parseNrrdBuffer(f.name, rawBuf);
+  }
+
+  // Gunzip if gzipped (.nii.gz or .mgz)
+  const buf = await maybeGunzip(rawBuf);
+  const dv = new DataView(buf);
+
+  // Check FreeSurfer MGH/MGZ (big-endian version === 1 at offset 0 and .mgh/.mgz)
+  if (low.endsWith(".mgz") || low.endsWith(".mgh")) {
+    return parseMghBuffer(f.name, buf);
+  }
+
+  // Check NIfTI-2 (sizeof_hdr === 540)
+  if (buf.byteLength >= 544 && (dv.getInt32(0, true) === 540 || dv.getInt32(0, false) === 540)) {
+    return parseNifti2Buffer(f.name, buf);
+  }
+
+  // Check NIfTI-1 (sizeof_hdr === 348)
+  if (buf.byteLength >= 352 && (dv.getInt32(0, true) === 348 || dv.getInt32(0, false) === 348)) {
+    return await parseNiftiFile({ name: f.name, arrayBuffer: async () => buf });
+  }
+
+  // Final fallback: attempt preamble-less DICOM
+  return await parseDicomFiles([{ name: f.name, size: rawBuf.byteLength, arrayBuffer: async () => rawBuf }], onProgress);
+}
+
 export function buildVolumeObject(name, shape, spacing, affine, data, order = "F") {
   const [nx, ny, nz] = shape;
   const invAffine = mat4Invert(affine);

@@ -11,6 +11,7 @@ import {
   mat4Identity,
   mat4Mul,
   normalizeMRItoMNI,
+  parseMedicalImageFiles,
   parseNiftiFile,
   reconstructLeadsFromCT,
   reconstructLeadsFromPostopMRI,
@@ -1576,12 +1577,20 @@ function render({ model, el }) {
           <button class="fdbs-btn" id="p-demo-mri" style="flex:1;" ${patient.busy ? "disabled" : ""}>Demo: Post-op MRI</button>
         </div>
         <div class="fdbs-file-box">
-          <label><b>1. Native Pre-op MRI</b> (.nii / .nii.gz): ${patient.mriVol ? `<span style="color:#4ade80;">${patient.mriVol.name}</span>` : "<i>none</i>"}</label>
-          <input type="file" id="p-mri-file" accept=".nii,.nii.gz,.gz"/>
+          <label><b>1. Native Pre-op MRI</b> (NIfTI / DICOM / ZIP / NRRD / MGZ): ${patient.mriVol ? `<span style="color:#4ade80;">${patient.mriVol.name}</span>` : "<i>none</i>"}</label>
+          <div class="fdbs-row" style="gap:6px;">
+            <input type="file" id="p-mri-file" multiple style="flex:1;min-width:0;"/>
+            <button class="fdbs-btn" id="p-mri-dir-btn" style="padding:3px 7px;font-size:11px;white-space:nowrap;" title="Select a folder of DICOM slices">DICOM Folder</button>
+            <input type="file" id="p-mri-dir" webkitdirectory directory multiple style="display:none;"/>
+          </div>
         </div>
         <div class="fdbs-file-box">
-          <label><b>2. Native Post-op CT/MRI</b> (.nii / .nii.gz): ${patient.ctVol ? `<span style="color:#4ade80;">${patient.ctVol.name}</span>` : "<i>none</i>"}</label>
-          <input type="file" id="p-ct-file" accept=".nii,.nii.gz,.gz"/>
+          <label><b>2. Native Post-op CT/MRI</b> (NIfTI / DICOM / ZIP / NRRD / MGZ): ${patient.ctVol ? `<span style="color:#4ade80;">${patient.ctVol.name}</span>` : "<i>none</i>"}</label>
+          <div class="fdbs-row" style="gap:6px;">
+            <input type="file" id="p-ct-file" multiple style="flex:1;min-width:0;"/>
+            <button class="fdbs-btn" id="p-ct-dir-btn" style="padding:3px 7px;font-size:11px;white-space:nowrap;" title="Select a folder of DICOM slices">DICOM Folder</button>
+            <input type="file" id="p-ct-dir" webkitdirectory directory multiple style="display:none;"/>
+          </div>
         </div>
         ${patient.normEngine === "synthmorph_custom" ? `
         <div class="fdbs-file-box">
@@ -1648,28 +1657,33 @@ function render({ model, el }) {
         if (lEl) lEl.innerHTML = msg;
       };
 
-      upCard.querySelector("#p-mri-file").addEventListener("change", async (e) => {
-        const f = e.target.files?.[0];
-        if (!f) return;
-        patient.busy = true; setLog(`Parsing ${f.name}...`);
+      const handlePreopUpload = async (fileList) => {
+        if (!fileList || !fileList.length) return;
+        patient.busy = true; renderSidebar();
+        setLog(`Parsing Pre-op MRI (${fileList.length} file${fileList.length > 1 ? "s" : ""})...`);
         try {
-          patient.mriVol = await parseNiftiFile(f);
-          setLog(`Loaded Pre-op MRI: <b>${patient.mriVol.name}</b> (${patient.mriVol.shape.join("×")}). Ready to run pipeline.`);
+          patient.mriVol = await parseMedicalImageFiles(fileList, (m) => setLog(m));
+          setLog(`Loaded Pre-op MRI: <b>${patient.mriVol.name}</b> (${patient.mriVol.shape.join("×")}, ${patient.mriVol.spacing.map((v) => v.toFixed(2)).join("×")} mm). Ready to run pipeline.`);
         } catch (err) { setLog(`Error: ${err.message}`); }
         patient.busy = false; renderSidebar();
-      });
-
-      upCard.querySelector("#p-ct-file").addEventListener("change", async (e) => {
-        const f = e.target.files?.[0];
-        if (!f) return;
-        patient.busy = true; setLog(`Parsing ${f.name}...`);
+      };
+      const handlePostopUpload = async (fileList) => {
+        if (!fileList || !fileList.length) return;
+        patient.busy = true; renderSidebar();
+        setLog(`Parsing Post-op scan (${fileList.length} file${fileList.length > 1 ? "s" : ""})...`);
         try {
-          patient.ctVol = await parseNiftiFile(f);
+          patient.ctVol = await parseMedicalImageFiles(fileList, (m) => setLog(m));
           patient.postopModality = detectPostopModality(patient.ctVol);
-          setLog(`Loaded Post-op (${patient.postopModality.toUpperCase()}): <b>${patient.ctVol.name}</b> (${patient.ctVol.shape.join("×")}). Ready to run pipeline.`);
+          setLog(`Loaded Post-op (${patient.postopModality.toUpperCase()}): <b>${patient.ctVol.name}</b> (${patient.ctVol.shape.join("×")}, ${patient.ctVol.spacing.map((v) => v.toFixed(2)).join("×")} mm). Ready to run pipeline.`);
         } catch (err) { setLog(`Error: ${err.message}`); }
         patient.busy = false; renderSidebar();
-      });
+      };
+      upCard.querySelector("#p-mri-file").addEventListener("change", (e) => handlePreopUpload(e.target.files));
+      upCard.querySelector("#p-mri-dir-btn").addEventListener("click", () => upCard.querySelector("#p-mri-dir").click());
+      upCard.querySelector("#p-mri-dir").addEventListener("change", (e) => handlePreopUpload(e.target.files));
+      upCard.querySelector("#p-ct-file").addEventListener("change", (e) => handlePostopUpload(e.target.files));
+      upCard.querySelector("#p-ct-dir-btn").addEventListener("click", () => upCard.querySelector("#p-ct-dir").click());
+      upCard.querySelector("#p-ct-dir").addEventListener("change", (e) => handlePostopUpload(e.target.files));
 
       const onnxInput = upCard.querySelector("#p-onnx-file");
       if (onnxInput) {
