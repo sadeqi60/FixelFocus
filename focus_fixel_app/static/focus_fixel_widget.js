@@ -252,7 +252,7 @@ function render({ model, el }) {
     sliceSource: "7t", // "7t" | "patient_mri" | "patient_ct" | "blend"
     postopModality: "ct", // "ct" | "mri"
     brainShiftPass: true,
-    huThreshold: 1800,
+    huThreshold: 2600,
     mriVoidCutoff: 0.25,
     showCtArtifact3D: true,
     warpNudge: { cx: 0, cy: -13, cz: -6, dx: 0, dy: 0, dz: 0, sigma: 14 },

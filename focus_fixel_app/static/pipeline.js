@@ -1185,7 +1185,7 @@ function refineTipByProfile(fit, sampleMni, isDark = false) {
   return fit;
 }
 
-export function reconstructLeadsFromCT(ctVol, mniToCtMat, warpNudge, huThreshold = 1800, warpField = null, options = {}) {
+export function reconstructLeadsFromCT(ctVol, mniToCtMat, warpNudge, huThreshold = 2600, warpField = null, options = {}) {
   const leftPts = [];
   const rightPts = [];
   const allVisPts = [];
