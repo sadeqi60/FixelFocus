@@ -486,6 +486,7 @@ export async function coregisterCTtoMRI(ctVol, mriVol, brainShiftPass = true, on
         if (sc > bestGlobal) { bestGlobal = sc; bestDx = dx; bestDy = dy; bestDz = dz; }
       }
     }
+    await new Promise((r) => setTimeout(r, 0));
   }
   params.tx = baseTx + bestDx; params.ty = baseTy + bestDy; params.tz = baseTz + bestDz;
 
@@ -638,7 +639,8 @@ function integrateSVF(v0, v1, v2, N, steps = 5) {
 async function runSynthMorphWebGPU(mriVol, mniRefVol, affineMniToNative, onnxBuffer, onProgress = () => {}) {
   const t0 = performance.now();
   onProgress("Initializing ONNX Runtime WebGPU for SynthMorph...");
-  const ort = await import("https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.mjs");
+  const ort = await import("https://cdn.jsdelivr.net/npm/onnxruntime-web@1.21.0/dist/ort.webgpu.min.mjs");
+  if (ort.env && ort.env.wasm) ort.env.wasm.proxy = true;
 
   // Choose grid size N (48 = 96mm subcortical cube fits guaranteed 128MB WebGPU limit; 64 = 128mm cube if GPU allows >=268MB)
   let epList = ["wasm"];
@@ -759,15 +761,17 @@ async function runSynthMorphWebGPU(mriVol, mniRefVol, affineMniToNative, onnxBuf
   } catch (runErr) {
     if (epUsed !== "WebGPU") throw runErr;
     console.warn("SynthMorph WebGPU run failed, retrying on WASM:", runErr);
-    onProgress("WebGPU kernels failed, re-running SynthMorph on WASM (CPU, slower)...");
+    onProgress("WebGPU Conv3D unavailable — running SynthMorph in background WASM worker (1 pass @ 48³, UI stays responsive)...");
     epUsed = "WASM";
     _webgpuRunBroken = true;
     session = await ort.InferenceSession.create(new Uint8Array(onnxBuffer), { executionProviders: ["wasm"] });
     _cachedOrtSession = session;
     _cachedOrtKey = `${onnxBuffer.byteLength}_WASM`;
-    // single-thread WASM: 64^3 takes ~3.5 min per pass, 48^3 ~1.5 min -> use 48^3
     if (N > 48) { N = 48; buildInputs(); }
-    [svfFw, svfBw] = await runBoth();
+    const fwOnly = await session.run({ [inName]: new ort.Tensor("float32", inpFw, [1, 2, N, N, N]) });
+    svfFw = fwOnly[outName].data;
+    svfBw = new Float32Array(svfFw.length);
+    for (let i = 0; i < svfFw.length; i++) svfBw[i] = -svfFw[i];
   }
 
   // Antisymmetric SVF: 0.5 * (svf(mov, fix) - svf(fix, mov))

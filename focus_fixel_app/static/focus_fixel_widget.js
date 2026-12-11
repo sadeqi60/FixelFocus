@@ -243,7 +243,7 @@ function render({ model, el }) {
     onnxModelBuffer: null,
     onnxModelName: "",
     builtinOnnxBuffer: null,
-    normEngine: "synthmorph_builtin", // "affine12" | "synthmorph_builtin" | "synthmorph_custom"
+    normEngine: "affine12", // "affine12" (fast 0.3s default) | "synthmorph_builtin" | "synthmorph_custom"
     warpField: null,
     mriToCtMat: mat4Identity(),
     mniToNativeMriMat: mat4Identity(),
