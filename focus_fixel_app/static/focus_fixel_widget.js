@@ -2932,12 +2932,43 @@ function render({ model, el }) {
     const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
     const img3D = captureAnnotated3DDataURL();
 
-    const wasHidden = !showSlices2D;
-    if (wasHidden) { showSlices2D = true; updateMRISlices(); }
-    const imgAx = cAx.toDataURL("image/png");
-    const imgCor = cCor.toDataURL("image/png");
-    const imgSag = cSag.toDataURL("image/png");
-    if (wasHidden) { showSlices2D = false; }
+    const prevShow2D = showSlices2D;
+    const prevSlicePos = { ...slicePos };
+    const prevSliceSrc = patient.sliceSource;
+    showSlices2D = true;
+
+    const enabledLeads = leads.filter((l) => l.enabled);
+    const sliceTargets = enabledLeads.length
+      ? enabledLeads.map((l) => ({ label: l.label, color: l.color || "#FA4616", pos: getActiveLeadCentroid(l) }))
+      : [{ label: "Current View", color: "#FA4616", pos: [prevSlicePos.x, prevSlicePos.y, prevSlicePos.z] }];
+
+    const captureTriplanarSet = (sourceKey) => {
+      patient.sliceSource = sourceKey;
+      return sliceTargets.map((t) => {
+        slicePos = { x: t.pos[0], y: t.pos[1], z: t.pos[2] };
+        updateMRISlices();
+        return {
+          label: t.label,
+          pos: t.pos,
+          ax: cAx.toDataURL("image/png"),
+          cor: cCor.toDataURL("image/png"),
+          sag: cSag.toDataURL("image/png"),
+        };
+      });
+    };
+
+    const slices7T = captureTriplanarSet("7t");
+    const hasWarpedMri = !!(patient.warpedMriU8 && patient.warpedMriU8.byteLength > 0);
+    const hasWarpedCt = !!(patient.warpedCtU8 && patient.warpedCtU8.byteLength > 0);
+    const slicesWarpedMri = hasWarpedMri ? captureTriplanarSet("patient_mri") : null;
+    const slicesWarpedCt = hasWarpedCt ? captureTriplanarSet("patient_ct") : null;
+    const slicesWarpedBlend = (hasWarpedMri || hasWarpedCt) ? captureTriplanarSet("blend") : null;
+
+    // Restore user state cleanly
+    slicePos = prevSlicePos;
+    patient.sliceSource = prevSliceSrc;
+    showSlices2D = prevShow2D;
+    if (showSlices2D || showSlices3D.axial || showSlices3D.coronal || showSlices3D.sagittal) updateMRISlices();
 
     doc.setFillColor(0, 33, 165);
     doc.rect(0, 0, 210, 24, "F");
@@ -2958,29 +2989,47 @@ function render({ model, el }) {
 
     const aspect = (renderer.domElement.width || 16) / (renderer.domElement.height || 9);
     const w3d = 182;
-    const h3d = Math.min(82, w3d / aspect);
+    const h3d = Math.min(76, w3d / aspect);
     doc.setDrawColor(0, 33, 165);
     doc.setLineWidth(0.4);
     doc.addImage(img3D, "PNG", 14, 37, w3d, h3d);
     doc.rect(14, 37, w3d, h3d);
 
-    let y = 37 + h3d + 6;
+    const drawTriplanarRow = (row, yTop, shRow) => {
+      const swRow = 58;
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8.8);
+      doc.setTextColor(15, 23, 42);
+      doc.text(`${row.label}  —  MNI (${row.pos[0].toFixed(1)}, ${row.pos[1].toFixed(1)}, ${row.pos[2].toFixed(1)}) mm`, 14, yTop);
+      const yImg = yTop + 2.2;
+      doc.setDrawColor(0, 33, 165);
+      doc.setLineWidth(0.25);
+      doc.addImage(row.ax, "PNG", 14, yImg, swRow, shRow);
+      doc.rect(14, yImg, swRow, shRow);
+      doc.addImage(row.cor, "PNG", 76, yImg, swRow, shRow);
+      doc.rect(76, yImg, swRow, shRow);
+      doc.addImage(row.sag, "PNG", 138, yImg, swRow, shRow);
+      doc.rect(138, yImg, swRow, shRow);
+      doc.setFont("helvetica", "oblique");
+      doc.setFontSize(8.0);
+      doc.setTextColor(50, 65, 95);
+      doc.text(`Axial z = ${row.pos[2].toFixed(1)} mm`, 14, yImg + shRow + 3.6);
+      doc.text(`Coronal y = ${row.pos[1].toFixed(1)} mm`, 76, yImg + shRow + 3.6);
+      doc.text(`Sagittal x = ${row.pos[0].toFixed(1)} mm`, 138, yImg + shRow + 3.6);
+      return yImg + shRow + 7.5;
+    };
+
+    let y = 37 + h3d + 5.5;
     doc.setFont("helvetica", "bold");
     doc.setFontSize(10.5);
     doc.setTextColor(0, 33, 165);
-    doc.text("7T Ex Vivo / Patient MNI Tri-Planar Slices", 14, y);
-    y += 3;
-    const sw = 58, sh = 42;
-    doc.addImage(imgAx, "PNG", 14, y, sw, sh);
-    doc.addImage(imgCor, "PNG", 76, y, sw, sh);
-    doc.addImage(imgSag, "PNG", 138, y, sw, sh);
-    doc.setFont("helvetica", "oblique");
-    doc.setFontSize(8.5);
-    doc.setTextColor(50, 65, 95);
-    doc.text(`Axial z = ${slicePos.z.toFixed(1)} mm`, 14, y + sh + 4);
-    doc.text(`Coronal y = ${slicePos.y.toFixed(1)} mm`, 76, y + sh + 4);
-    doc.text(`Sagittal x = ${slicePos.x.toFixed(1)} mm`, 138, y + sh + 4);
-    y += sh + 10;
+    doc.text("7T Ex Vivo MNI Tri-Planar Slices (Bilateral)", 14, y);
+    y += 4.5;
+    const sh7t = slices7T.length > 1 ? 35 : 42;
+    for (const row of slices7T) {
+      y = drawTriplanarRow(row, y, sh7t);
+    }
+    y += 2;
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(10.5);
@@ -2999,6 +3048,48 @@ function render({ model, el }) {
       const split = doc.splitTextToSize(line, 182);
       doc.text(split, 14, y);
       y += split.length * 4.5 + 1.5;
+    }
+
+    const addSlicePageBanner = (subtitle) => {
+      doc.addPage();
+      doc.setFillColor(0, 33, 165);
+      doc.rect(0, 0, 210, 12, "F");
+      doc.setFillColor(250, 70, 22);
+      doc.rect(0, 12, 210, 1.2, "F");
+      doc.setTextColor(255, 255, 255);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(10.5);
+      doc.text(subtitle, 14, 8);
+      return 20;
+    };
+
+    // Bilateral Warped Patient MNI Tri-Planar Slices (Pre-op MRI, Post-op CT/MRI, and Fusion Blend)
+    const warpedModalities = [];
+    if (slicesWarpedMri) warpedModalities.push({ title: "Warped Patient Pre-op MRI (MNI152 Space) — Both Hemispheres", rows: slicesWarpedMri });
+    if (slicesWarpedCt) {
+      const postLbl = patient.postopModality === "mri" ? "Warped Patient Post-op MRI (MNI152 Space)" : "Warped Patient Post-op CT (MNI152 Space)";
+      warpedModalities.push({ title: `${postLbl} — Both Hemispheres`, rows: slicesWarpedCt });
+    }
+    if (slicesWarpedBlend) warpedModalities.push({ title: "Warped Patient Fusion Blend (Pre-op MRI + Post-op CT/MRI / 7T Overlay) — Both Hemispheres", rows: slicesWarpedBlend });
+
+    if (warpedModalities.length > 0) {
+      let yw = addSlicePageBanner("Focus on Fixel — Bilateral Warped Patient MNI152 Tri-Planar Slices");
+      const shW = 34;
+      for (const mod of warpedModalities) {
+        const neededH = 8 + mod.rows.length * (shW + 10.5);
+        if (yw + neededH > 286) {
+          yw = addSlicePageBanner("Focus on Fixel — Bilateral Warped Patient MNI152 Tri-Planar Slices (cont.)");
+        }
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(10.2);
+        doc.setTextColor(0, 33, 165);
+        doc.text(mod.title, 14, yw);
+        yw += 4.5;
+        for (const row of mod.rows) {
+          yw = drawTriplanarRow(row, yw, shW);
+        }
+        yw += 3.5;
+      }
     }
 
     doc.addPage();
