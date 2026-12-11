@@ -553,6 +553,7 @@ export async function coregisterCTtoMRI(ctVol, mriVol, brainShiftPass = true, on
 // ---- Stage 3: Normalization (Native Pre-op MRI -> MNI152) + Real WebGPU SynthMorph ----
 let _cachedOrtSession = null;
 let _cachedOrtKey = "";
+let _webgpuRunBroken = false; // set once WebGPU kernels fail at run time, so later runs go straight to WASM
 
 export function sampleWarpField(warpField, wx, wy, wz) {
   if (!warpField) return [0, 0, 0];
@@ -643,7 +644,7 @@ async function runSynthMorphWebGPU(mriVol, mniRefVol, affineMniToNative, onnxBuf
   let epList = ["wasm"];
   let epUsed = "WASM";
   let N = 48;
-  if (typeof navigator !== "undefined" && navigator.gpu) {
+  if (!_webgpuRunBroken && typeof navigator !== "undefined" && navigator.gpu) {
     try {
       const adapter = await navigator.gpu.requestAdapter();
       if (adapter) {
@@ -686,65 +687,88 @@ async function runSynthMorphWebGPU(mriVol, mniRefVol, affineMniToNative, onnxBuf
   await new Promise((r) => setTimeout(r, 10));
   const sp = 2.0;
   const center = [0, -12, 0];
-  const half = (N - 1) * 0.5;
-  const nVox = N * N * N;
-  const NN = N * N;
-  const movArr = new Float32Array(nVox);
-  const fixArr = new Float32Array(nVox);
+  let half, nVox, NN, inpFw, inpBw;
   const m = affineMniToNative;
+  // Sample fixed/moving on an N^3 grid (rebuilt at 48^3 if we must fall back to slow single-thread WASM)
+  const buildInputs = () => {
+    half = (N - 1) * 0.5;
+    nVox = N * N * N;
+    NN = N * N;
+    const movArr = new Float32Array(nVox);
+    const fixArr = new Float32Array(nVox);
 
-  let movMin = Infinity, movMax = -Infinity;
-  let fixMin = Infinity, fixMax = -Infinity;
+    let movMin = Infinity, movMax = -Infinity;
+    let fixMin = Infinity, fixMax = -Infinity;
 
-  // LIA voxel indices: i0 = L (-X), i1 = I (-Z), i2 = A (+Y)
-  for (let i0 = 0; i0 < N; i0++) {
-    const wx = center[0] + (half - i0) * sp;
-    for (let i1 = 0; i1 < N; i1++) {
-      const wz = center[2] + (half - i1) * sp;
-      const base = i0 * NN + i1 * N;
-      for (let i2 = 0; i2 < N; i2++) {
-        const wy = center[1] + (i2 - half) * sp;
-        const idx = base + i2;
-        const fv = sampleWorld(mniRefVol, wx, wy, wz);
-        const mx = m[0] * wx + m[1] * wy + m[2] * wz + m[3];
-        const my = m[4] * wx + m[5] * wy + m[6] * wz + m[7];
-        const mz = m[8] * wx + m[9] * wy + m[10] * wz + m[11];
-        const mv = sampleWorld(mriVol, mx, my, mz);
-        fixArr[idx] = fv;
-        movArr[idx] = mv;
-        if (fv < fixMin) fixMin = fv;
-        if (fv > fixMax) fixMax = fv;
-        if (mv < movMin) movMin = mv;
-        if (mv > movMax) movMax = mv;
+    // LIA voxel indices: i0 = L (-X), i1 = I (-Z), i2 = A (+Y)
+    for (let i0 = 0; i0 < N; i0++) {
+      const wx = center[0] + (half - i0) * sp;
+      for (let i1 = 0; i1 < N; i1++) {
+        const wz = center[2] + (half - i1) * sp;
+        const base = i0 * NN + i1 * N;
+        for (let i2 = 0; i2 < N; i2++) {
+          const wy = center[1] + (i2 - half) * sp;
+          const idx = base + i2;
+          const fv = sampleWorld(mniRefVol, wx, wy, wz);
+          const mx = m[0] * wx + m[1] * wy + m[2] * wz + m[3];
+          const my = m[4] * wx + m[5] * wy + m[6] * wz + m[7];
+          const mz = m[8] * wx + m[9] * wy + m[10] * wz + m[11];
+          const mv = sampleWorld(mriVol, mx, my, mz);
+          fixArr[idx] = fv;
+          movArr[idx] = mv;
+          if (fv < fixMin) fixMin = fv;
+          if (fv > fixMax) fixMax = fv;
+          if (mv < movMin) movMin = mv;
+          if (mv > movMax) movMax = mv;
+        }
       }
     }
-  }
 
-  const fixInv = 1 / Math.max(1e-5, fixMax - fixMin);
-  const movInv = 1 / Math.max(1e-5, movMax - movMin);
-  const inpFw = new Float32Array(2 * nVox);
-  const inpBw = new Float32Array(2 * nVox);
-  for (let i = 0; i < nVox; i++) {
-    const fn = (fixArr[i] - fixMin) * fixInv;
-    const mn = (movArr[i] - movMin) * movInv;
-    inpFw[i] = mn;
-    inpFw[nVox + i] = fn;
-    inpBw[i] = fn;
-    inpBw[nVox + i] = mn;
-  }
+    const fixInv = 1 / Math.max(1e-5, fixMax - fixMin);
+    const movInv = 1 / Math.max(1e-5, movMax - movMin);
+    inpFw = new Float32Array(2 * nVox);
+    inpBw = new Float32Array(2 * nVox);
+    for (let i = 0; i < nVox; i++) {
+      const fn = (fixArr[i] - fixMin) * fixInv;
+      const mn = (movArr[i] - movMin) * movInv;
+      inpFw[i] = mn;
+      inpFw[nVox + i] = fn;
+      inpBw[i] = fn;
+      inpBw[nVox + i] = mn;
+    }
+  };
+  buildInputs();
 
   const inName = session.inputNames[0] || "images";
   const outName = session.outputNames[0] || "svf";
 
-  onProgress(`Running SynthMorph ${epUsed} forward pass (1/2)...`);
-  await new Promise((r) => setTimeout(r, 10));
-  const resFw = await session.run({ [inName]: new ort.Tensor("float32", inpFw, [1, 2, N, N, N]) });
-  const svfFw = resFw[outName].data;
-
-  onProgress(`Running SynthMorph ${epUsed} symmetric pass (2/2)...`);
-  await new Promise((r) => setTimeout(r, 10));
-  const resBw = await session.run({ [inName]: new ort.Tensor("float32", inpBw, [1, 2, N, N, N]) });
-  const svfBw = resBw[outName].data;
+  // Run both passes; if the WebGPU kernels fail at run time (seen with onnxruntime-web 1.20.1: the FP16 Conv3D
+  // shader does not compile), rebuild the session on WASM and retry instead of silently dropping to affine-only.
+  const runBoth = async () => {
+    onProgress(`Running SynthMorph ${epUsed} forward pass (1/2)...`);
+    await new Promise((r) => setTimeout(r, 10));
+    const fw = await session.run({ [inName]: new ort.Tensor("float32", inpFw, [1, 2, N, N, N]) });
+    onProgress(`Running SynthMorph ${epUsed} symmetric pass (2/2)...`);
+    await new Promise((r) => setTimeout(r, 10));
+    const bw = await session.run({ [inName]: new ort.Tensor("float32", inpBw, [1, 2, N, N, N]) });
+    return [fw[outName].data, bw[outName].data];
+  };
+  let svfFw, svfBw;
+  try {
+    [svfFw, svfBw] = await runBoth();
+  } catch (runErr) {
+    if (epUsed !== "WebGPU") throw runErr;
+    console.warn("SynthMorph WebGPU run failed, retrying on WASM:", runErr);
+    onProgress("WebGPU kernels failed, re-running SynthMorph on WASM (CPU, slower)...");
+    epUsed = "WASM";
+    _webgpuRunBroken = true;
+    session = await ort.InferenceSession.create(new Uint8Array(onnxBuffer), { executionProviders: ["wasm"] });
+    _cachedOrtSession = session;
+    _cachedOrtKey = `${onnxBuffer.byteLength}_WASM`;
+    // single-thread WASM: 64^3 takes ~3.5 min per pass, 48^3 ~1.5 min -> use 48^3
+    if (N > 48) { N = 48; buildInputs(); }
+    [svfFw, svfBw] = await runBoth();
+  }
 
   // Antisymmetric SVF: 0.5 * (svf(mov, fix) - svf(fix, mov))
   const v0 = new Float32Array(nVox);
@@ -1089,7 +1113,79 @@ function fitLeadPCA(points) {
   };
 }
 
-export function reconstructLeadsFromCT(ctVol, mniToCtMat, warpNudge, huThreshold = 1800, warpField = null) {
+// Robust single-lead fit: deterministic RANSAC line search rejects extension wires, loops, skull/dental metal
+// and the contralateral lead, keeps the longest contiguous straight run, then refines with weighted PCA.
+// Returns null when no straight segment of at least minLenMm is found.
+export function selectLeadInliers(points, { inlierRadiusMm = 1.3, minLenMm = 8, maxGapMm = 2.5, iterations = 2500 } = {}) {
+  const n = points.length;
+  if (n < 8) return null;
+  let seed = 1234567;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const r2 = inlierRadiusMm * inlierRadiusMm;
+  let best = null;
+  const iters = Math.min(iterations, n * 25);
+  for (let it = 0; it < iters; it++) {
+    const a = points[Math.floor(rnd() * n)], b = points[Math.floor(rnd() * n)];
+    let ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const len = Math.hypot(ux, uy, uz);
+    if (len < minLenMm) continue;
+    ux /= len; uy /= len; uz /= len;
+    let score = 0;
+    for (let i = 0; i < n; i++) {
+      const p = points[i];
+      const dx = p[0] - a[0], dy = p[1] - a[1], dz = p[2] - a[2];
+      const t = dx * ux + dy * uy + dz * uz;
+      if (dx * dx + dy * dy + dz * dz - t * t < r2) score++;
+    }
+    if (!best || score > best.score) best = { score, a, u: [ux, uy, uz] };
+  }
+  if (!best) return null;
+  const { a, u } = best;
+  const inl = [];
+  for (const p of points) {
+    const dx = p[0] - a[0], dy = p[1] - a[1], dz = p[2] - a[2];
+    const t = dx * u[0] + dy * u[1] + dz * u[2];
+    if (dx * dx + dy * dy + dz * dz - t * t < r2) inl.push({ p, t });
+  }
+  // Longest contiguous run along the line (splits shaft from a wire that happens to be collinear further out)
+  inl.sort((x, y) => x.t - y.t);
+  let bestRun = [0, 0], start = 0;
+  for (let i = 1; i <= inl.length; i++) {
+    if (i === inl.length || inl[i].t - inl[i - 1].t > maxGapMm) {
+      if (i - start > bestRun[1] - bestRun[0]) bestRun = [start, i];
+      start = i;
+    }
+  }
+  const run = inl.slice(bestRun[0], bestRun[1]).map((q) => q.p);
+  if (run.length < 8) return null;
+  const span = inl[bestRun[1] - 1].t - inl[bestRun[0]].t;
+  if (span < minLenMm) return null;
+  return run;
+}
+
+// Refine the distal tip along the shaft axis: the metal artifact "blooms" past the physical tip, so place the tip
+// where intensity falls to 50% of the shaft median (as in PaCER-style profile analysis), searching +-4 mm.
+function refineTipByProfile(fit, sampleMni, isDark = false) {
+  if (!fit) return fit;
+  const b = leadOrthonormalBasis(fit.ringDeg, fit.arcDeg);
+  const d = b.dir; // tip -> entry
+  const at = (s) => sampleMni(fit.tip[0] + d[0] * s, fit.tip[1] + d[1] * s, fit.tip[2] + d[2] * s);
+  const shaft = [];
+  for (let s = 3; s <= 9; s += 0.5) shaft.push(at(s));
+  shaft.sort((x, y) => x - y);
+  const med = shaft[Math.floor(shaft.length / 2)];
+  const bg = at(-6);
+  const half = bg + 0.5 * (med - bg);
+  for (let s = -4; s <= 4; s += 0.1) {
+    const v = at(s);
+    if (isDark ? v <= half : v >= half) {
+      return { ...fit, tip: fit.tip.map((c, k) => Math.round((c + d[k] * s) * 10) / 10), tipShiftMm: Math.round(s * 10) / 10 };
+    }
+  }
+  return fit;
+}
+
+export function reconstructLeadsFromCT(ctVol, mniToCtMat, warpNudge, huThreshold = 1800, warpField = null, options = {}) {
   const leftPts = [];
   const rightPts = [];
   const allVisPts = [];
@@ -1128,9 +1224,30 @@ export function reconstructLeadsFromCT(ctVol, mniToCtMat, warpNudge, huThreshold
     }
   }
 
+  const sampleMni = (x, y, z) => {
+    let wx = x, wy = y, wz = z;
+    if (warpField) {
+      const [wdx, wdy, wdz] = sampleWarpField(warpField, wx, wy, wz);
+      wx += wdx; wy += wdy; wz += wdz;
+    }
+    if (hasNudge) {
+      const d2 = (wx - warpNudge.cx) ** 2 + (wy - warpNudge.cy) ** 2 + (wz - warpNudge.cz) ** 2;
+      const w = Math.exp(-d2 * invTwoSig2);
+      wx -= warpNudge.dx * w; wy -= warpNudge.dy * w; wz -= warpNudge.dz * w;
+    }
+    return sampleWorld(ctVol, m[0] * wx + m[1] * wy + m[2] * wz + m[3], m[4] * wx + m[5] * wy + m[6] * wz + m[7], m[8] * wx + m[9] * wy + m[10] * wz + m[11]);
+  };
+  const fitSide = (pts) => {
+    const inl = selectLeadInliers(pts);
+    const fit = fitLeadPCA(inl || pts);
+    if (fit) fit.robust = Boolean(inl);
+    // Profile-based tip refinement (refineTipByProfile) is available but off by default: on the built-in phantom it moved
+    // the tip ~0.6 mm deeper (bloom), and it is unvalidated against real ground truth. The 4th-percentile end is kept.
+    return options.refineTip ? refineTipByProfile(fit, sampleMni, false) : fit;
+  };
   return {
-    left: fitLeadPCA(leftPts),
-    right: fitLeadPCA(rightPts),
+    left: fitSide(leftPts),
+    right: fitSide(rightPts),
     artifactPoints: new Float32Array(allVisPts),
     leftCount: leftPts.length,
     rightCount: rightPts.length,
@@ -1194,9 +1311,15 @@ export function reconstructLeadsFromPostopMRI(postMriVol, preMriVol, mniToPostMa
     }
   }
 
+  const fitSide = (pts) => {
+    const inl = selectLeadInliers(pts, { inlierRadiusMm: 1.6 });
+    const fit = fitLeadPCA(inl || pts);
+    if (fit) fit.robust = Boolean(inl);
+    return fit;
+  };
   return {
-    left: fitLeadPCA(leftPts),
-    right: fitLeadPCA(rightPts),
+    left: fitSide(leftPts),
+    right: fitSide(rightPts),
     artifactPoints: new Float32Array(allVisPts),
     leftCount: leftPts.length,
     rightCount: rightPts.length,
