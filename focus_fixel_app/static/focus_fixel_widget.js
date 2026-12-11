@@ -280,7 +280,7 @@ function render({ model, el }) {
   leads.forEach(normalizeActiveContacts);
 
   let activeLeadIdx = 0;
-  let activeTab = "localization";
+  let activeTab = "patient";
   let showSlices2D = false;
   let showSlices3D = { axial: false, coronal: false, sagittal: false };
   let signalFxOn = true;
@@ -344,6 +344,9 @@ function render({ model, el }) {
             <button class="fdbs-export-item" id="fdbs-export-pdf"><span>Full PDF</span><span class="fdbs-export-tag">Report</span></button>
             <button class="fdbs-export-item" id="fdbs-export-json"><span>Data JSON</span><span class="fdbs-export-tag">Raw</span></button>
             <button class="fdbs-export-item" id="fdbs-export-zip"><span>ZIP of All</span><span class="fdbs-export-tag">Bundle</span></button>
+            <button class="fdbs-export-item" id="fdbs-save-session" style="border-top:1px solid var(--border);margin-top:3px;padding-top:7px;"><span>Save Session</span><span class="fdbs-export-tag">.json</span></button>
+            <button class="fdbs-export-item" id="fdbs-load-session"><span>Load Session</span><span class="fdbs-export-tag">Restore</span></button>
+            <input type="file" id="fdbs-session-file" accept=".json,.fixelsession,.session,application/json" style="display:none;"/>
           </div>
         </div>
         <button class="fdbs-btn" id="fdbs-clear-app" title="Clear patient data, annotations & reset view">Clear</button>
@@ -401,8 +404,8 @@ function render({ model, el }) {
                 <button class="fdbs-btn" id="fdbs-pin-drawer" style="padding:3px 10px;font-size:12px;">Pin</button>
               </div>
               <div class="fdbs-tabs">
-                <button class="fdbs-tab" data-tab="patient">Patient</button>
-                <button class="fdbs-tab active" data-tab="localization">Leads</button>
+                <button class="fdbs-tab active" data-tab="patient">Patient</button>
+                <button class="fdbs-tab" data-tab="localization">Leads</button>
                 <button class="fdbs-tab" data-tab="orientation">Orient</button>
                 <button class="fdbs-tab" data-tab="connectomics">Tracts</button>
                 <button class="fdbs-tab" data-tab="atlas">Atlas</button>
@@ -606,9 +609,9 @@ function render({ model, el }) {
   const annSvg = root.querySelector("#fdbs-ann-svg");
   const annNodes = new Map(); // id -> { card, line, dot }
 
-  function addAnnotation({ pos3D, color, text }) {
+  function addAnnotation({ pos3D, color, text, ox = 56, oy = -48, fontSize = 13 }) {
     const id = `ann_${annIdSeq++}`;
-    const ann = { id, pos3D: [...pos3D], ox: 56, oy: -48, color: color || "#FA4616", text, fontSize: 13 };
+    const ann = { id, pos3D: [...pos3D], ox, oy, color: color || "#FA4616", text, fontSize };
     annotations.push(ann);
 
     const card = document.createElement("div");
@@ -1576,8 +1579,12 @@ function render({ model, el }) {
           <button class="fdbs-btn active" id="p-demo-ct" style="flex:1;" ${patient.busy ? "disabled" : ""}>Demo: Post-op CT</button>
           <button class="fdbs-btn" id="p-demo-mri" style="flex:1;" ${patient.busy ? "disabled" : ""}>Demo: Post-op MRI</button>
         </div>
+        <div class="fdbs-row" style="gap:6px;">
+          <button class="fdbs-btn" id="p-save-session" style="flex:1;" title="Save full session (leads, registration, slices, orientation, annotations, view) to JSON">Save Session</button>
+          <button class="fdbs-btn" id="p-load-session" style="flex:1;" title="Restore a previously saved session file">Load Session</button>
+        </div>
         <div class="fdbs-file-box">
-          <label><b>1. Native Pre-op MRI</b> (NIfTI / DICOM / ZIP / NRRD / MGZ): ${patient.mriVol ? `<span style="color:#4ade80;">${patient.mriVol.name}</span>` : "<i>none</i>"}</label>
+          <label><b>1. Native Pre-op MRI</b> (NIfTI / DICOM / ZIP / NRRD / MGZ): ${patient.mriVol ? `<span style="color:#4ade80;">${patient.mriVol.name}</span>` : (patient.savedMriName ? `<span style="color:#93c5fd;">${patient.savedMriName} (session)</span>` : "<i>none</i>")}</label>
           <div class="fdbs-row" style="gap:6px;">
             <input type="file" id="p-mri-file" multiple style="flex:1;min-width:0;"/>
             <button class="fdbs-btn" id="p-mri-dir-btn" style="padding:3px 7px;font-size:11px;white-space:nowrap;" title="Select a folder of DICOM slices">DICOM Folder</button>
@@ -1585,7 +1592,7 @@ function render({ model, el }) {
           </div>
         </div>
         <div class="fdbs-file-box">
-          <label><b>2. Native Post-op CT/MRI</b> (NIfTI / DICOM / ZIP / NRRD / MGZ): ${patient.ctVol ? `<span style="color:#4ade80;">${patient.ctVol.name}</span>` : "<i>none</i>"}</label>
+          <label><b>2. Native Post-op CT/MRI</b> (NIfTI / DICOM / ZIP / NRRD / MGZ): ${patient.ctVol ? `<span style="color:#4ade80;">${patient.ctVol.name}</span>` : (patient.savedCtName ? `<span style="color:#93c5fd;">${patient.savedCtName} (session)</span>` : "<i>none</i>")}</label>
           <div class="fdbs-row" style="gap:6px;">
             <input type="file" id="p-ct-file" multiple style="flex:1;min-width:0;"/>
             <button class="fdbs-btn" id="p-ct-dir-btn" style="padding:3px 7px;font-size:11px;white-space:nowrap;" title="Select a folder of DICOM slices">DICOM Folder</button>
@@ -1679,6 +1686,8 @@ function render({ model, el }) {
         patient.busy = false; renderSidebar();
       };
       upCard.querySelector("#p-mri-file").addEventListener("change", (e) => handlePreopUpload(e.target.files));
+      upCard.querySelector("#p-save-session").addEventListener("click", () => saveSessionFile());
+      upCard.querySelector("#p-load-session").addEventListener("click", () => root.querySelector("#fdbs-session-file").click());
       upCard.querySelector("#p-mri-dir-btn").addEventListener("click", () => upCard.querySelector("#p-mri-dir").click());
       upCard.querySelector("#p-mri-dir").addEventListener("change", (e) => handlePreopUpload(e.target.files));
       upCard.querySelector("#p-ct-file").addEventListener("change", (e) => handlePostopUpload(e.target.files));
@@ -3476,6 +3485,293 @@ function render({ model, el }) {
   });
   root.querySelector("#fdbs-export-zip").addEventListener("click", () => { exportWrap.classList.remove("open"); exportZipBundle(); });
 
+  // ---- Session Save & Restore (100% client-side JSON + gzipped MNI slices) ----
+  async function u8ToGzB64(u8) {
+    if (!u8 || !u8.byteLength) return null;
+    let bytes = u8 instanceof Uint8Array ? u8 : new Uint8Array(u8.buffer, u8.byteOffset, u8.byteLength);
+    let gz = false;
+    if (typeof CompressionStream !== "undefined") {
+      const cs = new CompressionStream("gzip");
+      const w = cs.writable.getWriter();
+      w.write(bytes);
+      w.close();
+      bytes = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+      gz = true;
+    }
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return { gz, b64: btoa(bin) };
+  }
+
+  async function gzB64ToU8(obj) {
+    if (!obj || !obj.b64) return null;
+    const bin = atob(obj.b64);
+    const raw = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i);
+    if (obj.gz && typeof DecompressionStream !== "undefined") {
+      const ds = new DecompressionStream("gzip");
+      const w = ds.writable.getWriter();
+      w.write(raw);
+      w.close();
+      return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+    }
+    return raw;
+  }
+
+  async function buildSessionPayload() {
+    const leadResClean = patient.leadRes ? { ...patient.leadRes, artifactPoints: undefined } : null;
+    const artPtsU8 = patient.leadRes && patient.leadRes.artifactPoints && patient.leadRes.artifactPoints.byteLength
+      ? new Uint8Array(patient.leadRes.artifactPoints.buffer, patient.leadRes.artifactPoints.byteOffset, patient.leadRes.artifactPoints.byteLength)
+      : null;
+    const [mriGz, ctGz, artGz] = await Promise.all([
+      u8ToGzB64(patient.warpedMriU8),
+      u8ToGzB64(patient.warpedCtU8),
+      u8ToGzB64(artPtsU8),
+    ]);
+    return {
+      format: "fixel-session-v1",
+      app: "FixelFocus",
+      savedAt: new Date().toISOString(),
+      theme: root.dataset.theme || "dark",
+      selectedPreset: presetSel.value,
+      activeTab,
+      activeLeadIdx,
+      leads: JSON.parse(JSON.stringify(leads)),
+      camera: {
+        position: [camera.position.x, camera.position.y, camera.position.z],
+        target: [controls.target.x, controls.target.y, controls.target.z],
+      },
+      view: {
+        showSlices2D,
+        showSlices3D: { ...showSlices3D },
+        signalFxOn,
+        brainOpacity,
+        slicePos: { ...slicePos },
+        mriContrast: { ...mriContrast },
+        atlasOpacity,
+        tractsMode,
+        activeGroups: [...activeGroups],
+        visibleStructCodes: [...visibleStructCodes],
+        visibleHemi: { ...visibleHemi },
+        
+        
+      },
+      annotations: annotations.map((a) => ({
+        pos3D: [...a.pos3D], ox: a.ox, oy: a.oy, color: a.color, text: a.text, fontSize: a.fontSize,
+      })),
+      orientState: {
+        method: orientState.method,
+        markerDistOverride: { ...orientState.markerDistOverride },
+        apOffset: { ...orientState.apOffset },
+        latOffset: { ...orientState.latOffset },
+        results: JSON.parse(JSON.stringify(orientState.results)),
+        status: orientState.status,
+      },
+      patientMeta: {
+        normEngine: patient.normEngine,
+        postopModality: patient.postopModality,
+        brainShiftPass: patient.brainShiftPass,
+        huThreshold: patient.huThreshold,
+        mriVoidCutoff: patient.mriVoidCutoff,
+        showCtArtifact3D: patient.showCtArtifact3D,
+        sliceSource: patient.sliceSource,
+        warpNudge: { ...patient.warpNudge },
+        mriToCtMat: Array.from(patient.mriToCtMat || mat4Identity()),
+        mniToNativeMriMat: Array.from(patient.mniToNativeMriMat || mat4Identity()),
+        coregRes: patient.coregRes ? JSON.parse(JSON.stringify(patient.coregRes)) : null,
+        normRes: patient.normRes ? JSON.parse(JSON.stringify(patient.normRes)) : null,
+        leadRes: leadResClean ? JSON.parse(JSON.stringify(leadResClean)) : null,
+        mriName: patient.mriVol ? patient.mriVol.name : (patient.savedMriName || ""),
+        ctName: patient.ctVol ? patient.ctVol.name : (patient.savedCtName || ""),
+        statusLog: patient.statusLog,
+      },
+      warpedSlices: {
+        mri: mriGz,
+        ct: ctGz,
+        artifactPts: artGz,
+      },
+    };
+  }
+
+  async function saveSessionFile() {
+    try {
+      patient.statusLog = "Saving session (compressing state & warped MNI slices)…";
+      if (activeTab === "patient") renderSidebar();
+      const payload = await buildSessionPayload();
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      const fname = `FixelFocus_Session_${stamp}.json`;
+      const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = fname;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      patient.statusLog = `Session saved -> ${fname} (${(blob.size / 1024).toFixed(1)} KB).`;
+      if (activeTab === "patient") renderSidebar();
+    } catch (err) {
+      patient.statusLog = `Save session error: ${err.message}`;
+      if (activeTab === "patient") renderSidebar();
+    }
+  }
+
+  async function loadSessionFromFile(file) {
+    if (!file) return;
+    try {
+      patient.busy = true;
+      patient.statusLog = `Restoring session from ${file.name}…`;
+      renderSidebar();
+      const text = await file.text();
+      const s = JSON.parse(text);
+      if (!s || s.format !== "fixel-session-v1") {
+        throw new Error("Unrecognized session file format (expected fixel-session-v1).");
+      }
+
+      detachGizmo();
+      clearAllAnnotations();
+
+      if (s.theme === "dark" || s.theme === "light") {
+        root.dataset.theme = s.theme;
+        if (brainShellMat) {
+          brainShellMat.color.set(s.theme === "dark" ? "#b8d4ff" : "#3b69c4");
+          brainShellMat.emissiveIntensity = s.theme === "dark" ? 0.14 : 0.04;
+        }
+      }
+
+      if (s.selectedPreset && CLINICAL_PRESETS[s.selectedPreset]) {
+        presetSel.value = s.selectedPreset;
+      }
+      if (Array.isArray(s.leads) && s.leads.length) {
+        leads = JSON.parse(JSON.stringify(s.leads));
+        leads.forEach(normalizeActiveContacts);
+        activeLeadIdx = Math.min(s.activeLeadIdx || 0, leads.length - 1);
+      }
+
+      
+      
+      if (s.view) {
+        if (typeof s.view.showSlices2D === "boolean") {
+          showSlices2D = s.view.showSlices2D;
+          root.querySelector("#fdbs-toggle-2d").classList.toggle("active", showSlices2D);
+          root.querySelector("#fdbs-slices-strip").classList.toggle("hidden", !showSlices2D);
+        }
+        if (s.view.showSlices3D) {
+          showSlices3D = { axial: !!s.view.showSlices3D.axial, coronal: !!s.view.showSlices3D.coronal, sagittal: !!s.view.showSlices3D.sagittal };
+          root.querySelector("#fdbs-3d-ax").classList.toggle("active", showSlices3D.axial);
+          root.querySelector("#fdbs-3d-cor").classList.toggle("active", showSlices3D.coronal);
+          root.querySelector("#fdbs-3d-sag").classList.toggle("active", showSlices3D.sagittal);
+        }
+        if (typeof s.view.signalFxOn === "boolean") {
+          signalFxOn = s.view.signalFxOn;
+          root.querySelector("#fdbs-toggle-fx").classList.toggle("active", signalFxOn);
+        }
+        if (typeof s.view.brainOpacity === "number") {
+          brainOpacity = s.view.brainOpacity;
+          if (brainShellMesh && brainShellMat) {
+            brainShellMesh.visible = brainOpacity > 0.005;
+            brainShellMat.opacity = brainOpacity;
+            root.querySelector("#fdbs-brain-toggle").classList.toggle("active", brainShellMesh.visible);
+          }
+        }
+        if (s.view.slicePos) slicePos = { ...s.view.slicePos };
+        if (s.view.mriContrast) mriContrast = { ...s.view.mriContrast };
+        if (typeof s.view.atlasOpacity === "number") atlasOpacity = s.view.atlasOpacity;
+        if (s.view.tractsMode) tractsMode = s.view.tractsMode;
+        if (Array.isArray(s.view.activeGroups)) activeGroups = new Set(s.view.activeGroups);
+        if (s.view.visibleHemi) visibleHemi = { ...s.view.visibleHemi };
+        if (Array.isArray(s.view.visibleStructCodes)) {
+          visibleStructCodes = new Set(s.view.visibleStructCodes);
+          for (const e of structEntries) e.mesh.visible = visibleStructCodes.has(e.meta.code) && visibleHemi[e.meta.hemi];
+        }
+      }
+
+      if (Array.isArray(s.annotations)) {
+        for (const a of s.annotations) {
+          if (Array.isArray(a.pos3D) && a.pos3D.length === 3) {
+            addAnnotation({ pos3D: a.pos3D, color: a.color, text: a.text || "", ox: a.ox ?? 56, oy: a.oy ?? -48, fontSize: a.fontSize ?? 13 });
+          }
+        }
+      }
+
+      if (s.orientState) {
+        if (s.orientState.method) orientState.method = s.orientState.method;
+        if (s.orientState.markerDistOverride) orientState.markerDistOverride = { ...s.orientState.markerDistOverride };
+        if (s.orientState.apOffset) orientState.apOffset = { ...s.orientState.apOffset };
+        if (s.orientState.latOffset) orientState.latOffset = { ...s.orientState.latOffset };
+        if (s.orientState.results) orientState.results = JSON.parse(JSON.stringify(s.orientState.results));
+        if (s.orientState.status) orientState.status = s.orientState.status;
+      }
+
+      if (s.patientMeta) {
+        const pm = s.patientMeta;
+        if (pm.normEngine) patient.normEngine = pm.normEngine;
+        if (pm.postopModality) patient.postopModality = pm.postopModality;
+        if (typeof pm.brainShiftPass === "boolean") patient.brainShiftPass = pm.brainShiftPass;
+        if (typeof pm.huThreshold === "number") patient.huThreshold = pm.huThreshold;
+        if (typeof pm.mriVoidCutoff === "number") patient.mriVoidCutoff = pm.mriVoidCutoff;
+        if (typeof pm.showCtArtifact3D === "boolean") patient.showCtArtifact3D = pm.showCtArtifact3D;
+        if (pm.sliceSource) patient.sliceSource = pm.sliceSource;
+        if (pm.warpNudge) patient.warpNudge = { ...pm.warpNudge };
+        if (Array.isArray(pm.mriToCtMat) && pm.mriToCtMat.length === 16) patient.mriToCtMat = new Float64Array(pm.mriToCtMat);
+        if (Array.isArray(pm.mniToNativeMriMat) && pm.mniToNativeMriMat.length === 16) patient.mniToNativeMriMat = new Float64Array(pm.mniToNativeMriMat);
+        patient.coregRes = pm.coregRes || null;
+        patient.normRes = pm.normRes || null;
+        patient.leadRes = pm.leadRes || null;
+        patient.savedMriName = pm.mriName || "";
+        patient.savedCtName = pm.ctName || "";
+      }
+
+      if (s.warpedSlices) {
+        patient.warpedMriU8 = await gzB64ToU8(s.warpedSlices.mri);
+        patient.warpedCtU8 = await gzB64ToU8(s.warpedSlices.ct);
+        const artU8 = await gzB64ToU8(s.warpedSlices.artifactPts);
+        if (artU8 && artU8.byteLength >= 12) {
+          const artF32 = new Float32Array(artU8.buffer, artU8.byteOffset, Math.floor(artU8.byteLength / 4));
+          if (patient.leadRes) patient.leadRes.artifactPoints = artF32;
+          updateCtArtifactCloud(artF32);
+        } else {
+          updateCtArtifactCloud(null);
+        }
+      } else {
+        patient.warpedMriU8 = null;
+        patient.warpedCtU8 = null;
+        updateCtArtifactCloud(null);
+      }
+
+      if (s.camera && Array.isArray(s.camera.position) && Array.isArray(s.camera.target)) {
+        camera.position.set(...s.camera.position);
+        controls.target.set(...s.camera.target);
+        controls.update();
+      }
+
+      if (s.activeTab) {
+        activeTab = s.activeTab;
+        root.querySelectorAll(".fdbs-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === activeTab));
+      }
+
+      const appNote = s.app && s.app !== "FixelFocus" ? ` (saved from ${s.app})` : "";
+      patient.statusLog = `Session restored from ${file.name}${appNote} · saved ${s.savedAt ? s.savedAt.slice(0, 19).replace("T", " ") : ""}.`;
+    } catch (err) {
+      patient.statusLog = `Load session error: ${err.message}`;
+    } finally {
+      patient.busy = false;
+      onResize();
+      updateAll(true);
+      renderSidebar();
+    }
+  }
+
+  root.querySelector("#fdbs-save-session").addEventListener("click", () => { exportWrap.classList.remove("open"); saveSessionFile(); });
+  root.querySelector("#fdbs-load-session").addEventListener("click", () => { exportWrap.classList.remove("open"); root.querySelector("#fdbs-session-file").click(); });
+  root.querySelector("#fdbs-session-file").addEventListener("change", (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) loadSessionFromFile(f);
+    e.target.value = "";
+  });
+
+
   // ---- Title Bar Clear / Reset Button ----
   root.querySelector("#fdbs-clear-app").addEventListener("click", () => {
     detachGizmo();
@@ -3483,6 +3779,8 @@ function render({ model, el }) {
     annotateMode = false;
     root.querySelector("#fdbs-annotate-mode").classList.remove("active");
     patient.mriVol = null;
+    patient.savedMriName = "";
+    patient.savedCtName = "";
     patient.ctVol = null;
     patient.warpedMriU8 = null;
     patient.warpedCtU8 = null;
