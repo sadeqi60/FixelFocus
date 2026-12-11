@@ -427,6 +427,78 @@ function render({ model, el }) {
 
   const viewport = root.querySelector("#fdbs-viewport");
   const tooltip = root.querySelector("#fdbs-tooltip");
+  let tooltipHovered = false;
+  let tooltipHideTimer = null;
+  let lastHoveredContactDist = null;
+  tooltip.addEventListener("pointerenter", () => {
+    tooltipHovered = true;
+    if (tooltipHideTimer) { clearTimeout(tooltipHideTimer); tooltipHideTimer = null; }
+  });
+  tooltip.addEventListener("pointerleave", () => {
+    tooltipHovered = false;
+    tooltip.style.display = "none";
+    tooltip.style.pointerEvents = "none";
+  });
+  tooltip.addEventListener("click", (e) => {
+    const rowBtn = e.target.closest("[data-nr-idx]");
+    if (!rowBtn || !lastHoveredContactDist) return;
+    e.stopPropagation();
+    const idx = parseInt(rowBtn.dataset.nrIdx, 10);
+    const nr = lastHoveredContactDist.nearRois[idx];
+    if (!nr) return;
+    // Ensure the neighbor ROI mesh is visible so the 3D ruler connects visibly to its surface
+    if (nr.entry) {
+      visibleStructCodes.add(nr.entry.meta.code);
+      nr.entry.mesh.visible = true;
+    }
+    const { lead, contactId, cPos } = lastHoveredContactDist;
+    addAnnotation({
+      pos3D: cPos,
+      pos3DEnd: nr.closestPt,
+      color: nr.color,
+      text: `${lead.label} ${contactId} ↔ ${nr.name} (${nr.hemi}): ${nr.distMm.toFixed(2)} mm`,
+    });
+    updateAnnotationsScreen();
+    tooltipHovered = false;
+    tooltip.style.display = "none";
+    tooltip.style.pointerEvents = "none";
+  });
+
+  function findClosestNonActivatedROIs(contactPos, topK = 3) {
+    const activatedIds = new Set(lastOverlaps.map((o) => o.id));
+    const cx = contactPos[0], cy = contactPos[1], cz = contactPos[2];
+    const best = [];
+    for (const entry of structEntries) {
+      const s = entry.meta;
+      if (activatedIds.has(s.id)) continue;
+      // Fast AABB lower-bound pruning
+      if (s.bbox && best.length >= topK) {
+        const bx = Math.max(s.bbox[0][0] - cx, 0, cx - s.bbox[1][0]);
+        const by = Math.max(s.bbox[0][1] - cy, 0, cy - s.bbox[1][1]);
+        const bz = Math.max(s.bbox[0][2] - cz, 0, cz - s.bbox[1][2]);
+        if (bx * bx + by * by + bz * bz >= best[best.length - 1].d2) continue;
+      }
+      const posAttr = entry.mesh && entry.mesh.geometry && entry.mesh.geometry.attributes && entry.mesh.geometry.attributes.position;
+      const arr = posAttr ? posAttr.array : entry.pts;
+      if (!arr || arr.length < 3) continue;
+      let minD2 = Infinity, px = s.centroid[0], py = s.centroid[1], pz = s.centroid[2];
+      const step = arr.length > 9000 ? 6 : 3;
+      for (let i = 0; i < arr.length; i += step) {
+        const dx = arr[i] - cx, dy = arr[i + 1] - cy, dz = arr[i + 2] - cz;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < minD2) { minD2 = d2; px = arr[i]; py = arr[i + 1]; pz = arr[i + 2]; }
+      }
+      if (best.length < topK || minD2 < best[best.length - 1].d2) {
+        best.push({
+          id: s.id, code: s.code, name: s.name, hemi: s.hemi, color: s.color || "#38bdf8",
+          d2: minD2, distMm: Math.sqrt(minD2), closestPt: [px, py, pz], entry,
+        });
+        best.sort((a, b) => a.d2 - b.d2);
+        if (best.length > topK) best.length = topK;
+      }
+    }
+    return best;
+  }
   const statsEl = root.querySelector("#fdbs-stats");
   const tabBody = root.querySelector("#fdbs-tab-body");
   const drawerWrap = root.querySelector("#fdbs-drawer-wrap");
@@ -609,9 +681,9 @@ function render({ model, el }) {
   const annSvg = root.querySelector("#fdbs-ann-svg");
   const annNodes = new Map(); // id -> { card, line, dot }
 
-  function addAnnotation({ pos3D, color, text, ox = 56, oy = -48, fontSize = 13 }) {
+  function addAnnotation({ pos3D, pos3DEnd = null, color, text, ox = 56, oy = -48, fontSize = 13 }) {
     const id = `ann_${annIdSeq++}`;
-    const ann = { id, pos3D: [...pos3D], ox, oy, color: color || "#FA4616", text, fontSize };
+    const ann = { id, pos3D: [...pos3D], pos3DEnd: pos3DEnd ? [...pos3DEnd] : null, ox, oy, color: color || "#FA4616", text, fontSize };
     annotations.push(ann);
 
     const card = document.createElement("div");
@@ -656,7 +728,30 @@ function render({ model, el }) {
     dot.setAttribute("stroke-width", "1.4");
     annSvg.appendChild(dot);
 
-    annNodes.set(id, { card, line, dot, ring });
+    let distLine = null, dotEnd = null, ringEnd = null;
+    if (ann.pos3DEnd) {
+      distLine = document.createElementNS("http://www.w3.org/2000/svg", "line");
+      distLine.setAttribute("stroke", ann.color);
+      distLine.setAttribute("stroke-width", "2.2");
+      distLine.setAttribute("stroke-dasharray", "5 3");
+      distLine.setAttribute("stroke-linecap", "round");
+      distLine.setAttribute("opacity", "0.96");
+      annSvg.appendChild(distLine);
+      ringEnd = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      ringEnd.setAttribute("r", "6.5");
+      ringEnd.setAttribute("fill", "none");
+      ringEnd.setAttribute("stroke", ann.color);
+      ringEnd.setAttribute("stroke-width", "1.4");
+      ringEnd.setAttribute("opacity", "0.65");
+      annSvg.appendChild(ringEnd);
+      dotEnd = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      dotEnd.setAttribute("r", "3.6");
+      dotEnd.setAttribute("fill", "#ffffff");
+      dotEnd.setAttribute("stroke", ann.color);
+      dotEnd.setAttribute("stroke-width", "1.8");
+      annSvg.appendChild(dotEnd);
+    }
+    annNodes.set(id, { card, line, dot, ring, distLine, dotEnd, ringEnd });
 
     const txtEl = card.querySelector(".fdbs-ann-text");
     txtEl.addEventListener("input", () => { ann.text = txtEl.textContent || ""; });
@@ -702,6 +797,9 @@ function render({ model, el }) {
       node.line.remove();
       node.dot.remove();
       if (node.ring) node.ring.remove();
+      if (node.distLine) node.distLine.remove();
+      if (node.dotEnd) node.dotEnd.remove();
+      if (node.ringEnd) node.ringEnd.remove();
       annNodes.delete(id);
     }
     annotations = annotations.filter((a) => a.id !== id);
@@ -712,6 +810,7 @@ function render({ model, el }) {
   }
 
   const _annV = new THREE.Vector3();
+  const _annV2 = new THREE.Vector3();
   function updateAnnotationsScreen() {
     if (annotations.length === 0) return;
     const w = viewport.clientWidth || 800;
@@ -725,13 +824,30 @@ function render({ model, el }) {
       node.line.style.display = visible ? "block" : "none";
       node.dot.style.display = visible ? "block" : "none";
       if (node.ring) node.ring.style.display = visible ? "block" : "none";
+      if (node.distLine) node.distLine.style.display = visible ? "block" : "none";
+      if (node.dotEnd) node.dotEnd.style.display = visible ? "block" : "none";
+      if (node.ringEnd) node.ringEnd.style.display = visible ? "block" : "none";
       if (!visible) continue;
       const ax = (_annV.x * 0.5 + 0.5) * w;
       const ay = (-_annV.y * 0.5 + 0.5) * h;
+      let lx = ax, ly = ay;
+      if (ann.pos3DEnd && node.distLine) {
+        _annV2.set(ann.pos3DEnd[0], ann.pos3DEnd[1], ann.pos3DEnd[2]).project(camera);
+        const bx = (_annV2.x * 0.5 + 0.5) * w;
+        const by = (-_annV2.y * 0.5 + 0.5) * h;
+        node.distLine.setAttribute("x1", ax.toFixed(1));
+        node.distLine.setAttribute("y1", ay.toFixed(1));
+        node.distLine.setAttribute("x2", bx.toFixed(1));
+        node.distLine.setAttribute("y2", by.toFixed(1));
+        if (node.dotEnd) { node.dotEnd.setAttribute("cx", bx.toFixed(1)); node.dotEnd.setAttribute("cy", by.toFixed(1)); }
+        if (node.ringEnd) { node.ringEnd.setAttribute("cx", bx.toFixed(1)); node.ringEnd.setAttribute("cy", by.toFixed(1)); }
+        lx = (ax + bx) * 0.5;
+        ly = (ay + by) * 0.5;
+      }
       const cardW = node.card.offsetWidth || 170;
       const cardH = node.card.offsetHeight || 44;
-      const cx = Math.max(8, Math.min(w - cardW - 8, ax + ann.ox));
-      const cy = Math.max(76, Math.min(h - cardH - 8, ay + ann.oy));
+      const cx = Math.max(8, Math.min(w - cardW - 8, lx + ann.ox));
+      const cy = Math.max(76, Math.min(h - cardH - 8, ly + ann.oy));
       node.card.style.left = `${cx}px`;
       node.card.style.top = `${cy}px`;
       node.dot.setAttribute("cx", ax.toFixed(1));
@@ -741,11 +857,11 @@ function render({ model, el }) {
         node.ring.setAttribute("cy", ay.toFixed(1));
       }
       // Attach curved Bezier connector cleanly to nearest side of the annotation card
-      const attachRight = ax > cx + cardW * 0.5;
+      const attachRight = lx > cx + cardW * 0.5;
       const ex = attachRight ? cx + cardW : cx;
       const ey = cy + cardH * 0.5;
-      const midX = (ax + ex) * 0.5;
-      node.line.setAttribute("d", `M ${ax.toFixed(1)} ${ay.toFixed(1)} C ${midX.toFixed(1)} ${ay.toFixed(1)}, ${midX.toFixed(1)} ${ey.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`);
+      const midX = (lx + ex) * 0.5;
+      node.line.setAttribute("d", `M ${lx.toFixed(1)} ${ly.toFixed(1)} C ${midX.toFixed(1)} ${ly.toFixed(1)}, ${midX.toFixed(1)} ${ey.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`);
     }
   }
 
@@ -2732,21 +2848,33 @@ function render({ model, el }) {
       if (tmpV.z < -1 || tmpV.z > 1) continue;
       const ax = (tmpV.x * 0.5 + 0.5) * w;
       const ay = (-tmpV.y * 0.5 + 0.5) * h;
+      let lx = ax, ly = ay, rulerSvg = "";
+      if (ann.pos3DEnd) {
+        tmpV.set(ann.pos3DEnd[0], ann.pos3DEnd[1], ann.pos3DEnd[2]).project(camera);
+        const bx = (tmpV.x * 0.5 + 0.5) * w;
+        const by = (-tmpV.y * 0.5 + 0.5) * h;
+        lx = (ax + bx) * 0.5; ly = (ay + by) * 0.5;
+        rulerSvg =
+          `    <line x1="${ax.toFixed(1)}" y1="${ay.toFixed(1)}" x2="${bx.toFixed(1)}" y2="${by.toFixed(1)}" stroke="${ann.color}" stroke-width="2.2" stroke-dasharray="5 3" stroke-linecap="round" opacity="0.96" />\n` +
+          `    <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="6.5" fill="none" stroke="${ann.color}" stroke-width="1.4" opacity="0.65" />\n` +
+          `    <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="3.6" fill="#ffffff" stroke="${ann.color}" stroke-width="1.8" />\n`;
+      }
       const cardW = (node && node.card.offsetWidth) || Math.min(300, Math.max(140, ann.text.length * ann.fontSize * 0.58 + 24));
       const cardH = (node && node.card.offsetHeight) || (ann.fontSize * 1.9 + 14);
-      const cx = Math.max(8, Math.min(w - cardW - 8, ax + ann.ox));
-      const cy = Math.max(76, Math.min(h - cardH - 8, ay + ann.oy));
-      const attachRight = ax > cx + cardW * 0.5;
+      const cx = Math.max(8, Math.min(w - cardW - 8, lx + ann.ox));
+      const cy = Math.max(76, Math.min(h - cardH - 8, ly + ann.oy));
+      const attachRight = lx > cx + cardW * 0.5;
       const ex = attachRight ? cx + cardW : cx;
       const ey = cy + cardH * 0.5;
-      const midX = (ax + ex) * 0.5;
+      const midX = (lx + ex) * 0.5;
       const isLight = root.dataset.theme === "light";
       const textFill = isLight ? "#081536" : "#f8fafc";
       const frostBase = isLight ? "rgba(255, 255, 255, 0.58)" : "rgba(10, 22, 52, 0.38)";
       const tintFill = hexToRgba(ann.color, 0.24);
       annLayers.push(
         `  <g id="${ann.id}">\n` +
-        `    <path d="M ${ax.toFixed(1)} ${ay.toFixed(1)} C ${midX.toFixed(1)} ${ay.toFixed(1)}, ${midX.toFixed(1)} ${ey.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}" fill="none" stroke="${ann.color}" stroke-width="1.9" stroke-linecap="round" opacity="0.92" />\n` +
+        rulerSvg +
+        `    <path d="M ${lx.toFixed(1)} ${ly.toFixed(1)} C ${midX.toFixed(1)} ${ly.toFixed(1)}, ${midX.toFixed(1)} ${ey.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}" fill="none" stroke="${ann.color}" stroke-width="1.9" stroke-linecap="round" opacity="0.92" />\n` +
         `    <circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="7" fill="none" stroke="${ann.color}" stroke-width="1.4" opacity="0.55" />\n` +
         `    <circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="3.8" fill="${ann.color}" stroke="#ffffff" stroke-width="1.4" />\n` +
         `    <rect x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${cardW.toFixed(1)}" height="${cardH.toFixed(1)}" rx="12" ry="12" fill="${frostBase}" />\n` +
@@ -2860,19 +2988,36 @@ function render({ model, el }) {
       if (tmpV.z < -1 || tmpV.z > 1) continue;
       const ax = (tmpV.x * 0.5 + 0.5) * w;
       const ay = (-tmpV.y * 0.5 + 0.5) * h;
+      let lx = ax, ly = ay;
+      if (ann.pos3DEnd) {
+        tmpV.set(ann.pos3DEnd[0], ann.pos3DEnd[1], ann.pos3DEnd[2]).project(camera);
+        const bx = (tmpV.x * 0.5 + 0.5) * w;
+        const by = (-tmpV.y * 0.5 + 0.5) * h;
+        lx = (ax + bx) * 0.5; ly = (ay + by) * 0.5;
+        ctx.save();
+        ctx.setLineDash([5, 3]);
+        ctx.beginPath();
+        ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
+        ctx.strokeStyle = ann.color; ctx.lineWidth = 2.2; ctx.stroke();
+        ctx.restore();
+        ctx.beginPath(); ctx.arc(bx, by, 6.5, 0, Math.PI * 2);
+        ctx.strokeStyle = hexToRgba(ann.color, 0.65); ctx.lineWidth = 1.4; ctx.stroke();
+        ctx.beginPath(); ctx.arc(bx, by, 3.6, 0, Math.PI * 2);
+        ctx.fillStyle = "#ffffff"; ctx.fill(); ctx.strokeStyle = ann.color; ctx.lineWidth = 1.8; ctx.stroke();
+      }
       const cardW = (node && node.card.offsetWidth) || Math.min(300, Math.max(140, ann.text.length * ann.fontSize * 0.58 + 24));
       const cardH = (node && node.card.offsetHeight) || (ann.fontSize * 1.9 + 14);
-      const cx = Math.max(8, Math.min(w - cardW - 8, ax + ann.ox));
-      const cy = Math.max(76, Math.min(h - cardH - 8, ay + ann.oy));
-      const attachRight = ax > cx + cardW * 0.5;
+      const cx = Math.max(8, Math.min(w - cardW - 8, lx + ann.ox));
+      const cy = Math.max(76, Math.min(h - cardH - 8, ly + ann.oy));
+      const attachRight = lx > cx + cardW * 0.5;
       const ex = attachRight ? cx + cardW : cx;
       const ey = cy + cardH * 0.5;
-      const midX = (ax + ex) * 0.5;
+      const midX = (lx + ex) * 0.5;
 
       // Curved Bezier connector
       ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      ctx.bezierCurveTo(midX, ay, midX, ey, ex, ey);
+      ctx.moveTo(lx, ly);
+      ctx.bezierCurveTo(midX, ly, midX, ey, ex, ey);
       ctx.strokeStyle = ann.color;
       ctx.lineWidth = 2;
       ctx.stroke();
@@ -3297,10 +3442,36 @@ function render({ model, el }) {
       tooltip.style.top = `${e.clientY - rect.top + 12}px`;
       if (ud.kind === "contact") {
         const isAct = lead.activeContacts.includes(ud.contactId);
+        const cObj = computeLeadContacts(lead).find((cc) => cc.id === ud.contactId);
+        const cPos = cObj ? cObj.pos : [leadHits[0].point.x, leadHits[0].point.y, leadHits[0].point.z];
+        const nearRois = findClosestNonActivatedROIs(cPos, 3);
+        const sameContact = lastHoveredContactDist && lastHoveredContactDist.lead === lead && lastHoveredContactDist.contactId === ud.contactId && tooltip.style.display === "block" && tooltip.style.pointerEvents === "auto";
+        lastHoveredContactDist = { lead, contactId: ud.contactId, cPos, nearRois };
+        if (tooltipHideTimer) { clearTimeout(tooltipHideTimer); tooltipHideTimer = null; }
+        tooltip.style.pointerEvents = "auto";
+        if (!sameContact) {
+          tooltip.style.left = `${Math.min(rect.width - 280, Math.max(8, e.clientX - rect.left + 8))}px`;
+          tooltip.style.top = `${Math.min(rect.height - 170, Math.max(8, e.clientY - rect.top + 8))}px`;
+        }
+        const rowsHtml = nearRois.length
+          ? nearRois.map((nr, idx) => `
+              <button type="button" class="fdbs-dist-row" data-nr-idx="${idx}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;margin-top:3px;padding:3px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.45);color:inherit;cursor:pointer;font-size:11px;text-align:left;" title="Click to add 3D distance annotation on atlas">
+                <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                  <span style="width:7px;height:7px;border-radius:50%;background:${nr.color};flex-shrink:0;"></span>
+                  <span style="overflow:hidden;text-overflow:ellipsis;">${nr.name} (${nr.hemi})</span>
+                </span>
+                <span style="font-weight:700;color:#ffb199;white-space:nowrap;">${nr.distMm.toFixed(2)} mm <span style="opacity:0.8;font-weight:600;">+ Pin</span></span>
+              </button>`).join("")
+          : `<div style="font-size:10.5px;color:#9db4d8;margin-top:2px;">No non-activated neighbor ROIs found</div>`;
         tooltip.innerHTML = `<div style="font-weight:700;color:${lead.color};">${lead.label} · ${ud.contactId}</div>
           <div style="font-size:11px;">${ud.isSegment ? "Directional Segment (120°)" : "Full Ring Contact"} · <b>${isAct ? "ACTIVE" : "Inactive"}</b></div>
-          <div style="font-size:10.5px;color:#9db4d8;">Click to toggle contact on/off</div>`;
+          <div style="font-size:10px;color:#9db4d8;">MNI (${cPos[0].toFixed(1)}, ${cPos[1].toFixed(1)}, ${cPos[2].toFixed(1)}) mm · Click contact to toggle</div>
+          <div style="margin-top:5px;padding-top:4px;border-top:1px solid rgba(148,163,184,0.28);">
+            <div style="font-size:10px;font-weight:700;color:#93c5fd;text-transform:uppercase;letter-spacing:0.04em;">Closest Non-Activated Neighbor ROIs</div>
+            ${rowsHtml}
+          </div>`;
       } else {
+        tooltip.style.pointerEvents = "none";
         tooltip.innerHTML = `<div style="font-weight:700;color:${lead.color};">${lead.label}</div>
           <div style="font-size:11px;">${lead.model}</div>
           <div style="font-size:10.5px;color:#9db4d8;">${dragLeadMode ? "Drag to reposition lead" : "Click to select · Shift+Drag (or Move Lead) to reposition"}</div>`;
@@ -3309,6 +3480,15 @@ function render({ model, el }) {
     }
 
     renderer.domElement.style.cursor = "default";
+    if (tooltip.style.pointerEvents === "auto") {
+      if (!tooltipHovered && !tooltipHideTimer) {
+        tooltipHideTimer = setTimeout(() => {
+          if (!tooltipHovered) { tooltip.style.display = "none"; tooltip.style.pointerEvents = "none"; }
+          tooltipHideTimer = null;
+        }, 380);
+      }
+      return;
+    }
     const visMeshes = meshList.filter((m) => m.visible);
     const hits = raycaster.intersectObjects(visMeshes, false);
     if (hits.length > 0) {
@@ -3326,7 +3506,16 @@ function render({ model, el }) {
         <div style="font-size:11px;color:#ffb199;margin-top:3px;">Click ROI to pin annotation</div>
       `;
     } else {
-      tooltip.style.display = "none";
+      if (tooltip.style.pointerEvents === "auto") {
+        if (!tooltipHovered && !tooltipHideTimer) {
+          tooltipHideTimer = setTimeout(() => {
+            if (!tooltipHovered) { tooltip.style.display = "none"; tooltip.style.pointerEvents = "none"; }
+            tooltipHideTimer = null;
+          }, 340);
+        }
+      } else {
+        tooltip.style.display = "none";
+      }
     }
   });
 
@@ -3408,7 +3597,18 @@ function render({ model, el }) {
     }
   });
 
-  renderer.domElement.addEventListener("pointerleave", () => { tooltip.style.display = "none"; });
+  renderer.domElement.addEventListener("pointerleave", () => {
+    if (tooltip.style.pointerEvents === "auto") {
+      if (!tooltipHideTimer) {
+        tooltipHideTimer = setTimeout(() => {
+          if (!tooltipHovered) { tooltip.style.display = "none"; tooltip.style.pointerEvents = "none"; }
+          tooltipHideTimer = null;
+        }, 340);
+      }
+    } else {
+      tooltip.style.display = "none";
+    }
+  });
 
   // ---- Rock-Solid Floating Pill Drawers & Toolbar Events ----
   const sidebarEl = root.querySelector("#fdbs-sidebar");
@@ -3651,7 +3851,7 @@ function render({ model, el }) {
         
       },
       annotations: annotations.map((a) => ({
-        pos3D: [...a.pos3D], ox: a.ox, oy: a.oy, color: a.color, text: a.text, fontSize: a.fontSize,
+        pos3D: [...a.pos3D], pos3DEnd: a.pos3DEnd ? [...a.pos3DEnd] : null, ox: a.ox, oy: a.oy, color: a.color, text: a.text, fontSize: a.fontSize,
       })),
       orientState: {
         method: orientState.method,
@@ -3781,7 +3981,7 @@ function render({ model, el }) {
       if (Array.isArray(s.annotations)) {
         for (const a of s.annotations) {
           if (Array.isArray(a.pos3D) && a.pos3D.length === 3) {
-            addAnnotation({ pos3D: a.pos3D, color: a.color, text: a.text || "", ox: a.ox ?? 56, oy: a.oy ?? -48, fontSize: a.fontSize ?? 13 });
+            addAnnotation({ pos3D: a.pos3D, pos3DEnd: a.pos3DEnd || null, color: a.color, text: a.text || "", ox: a.ox ?? 56, oy: a.oy ?? -48, fontSize: a.fontSize ?? 13 });
           }
         }
       }
