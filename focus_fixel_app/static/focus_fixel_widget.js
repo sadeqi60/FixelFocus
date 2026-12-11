@@ -254,7 +254,7 @@ function render({ model, el }) {
     brainShiftPass: true,
     huThreshold: 2600,
     mriVoidCutoff: 0.25,
-    showCtArtifact3D: true,
+    showCtArtifact3D: false,
     warpNudge: { cx: 0, cy: -13, cz: -6, dx: 0, dy: 0, dz: 0, sigma: 14 },
     statusLog: "Upload native Pre-op MRI & Post-op CT (.nii/.nii.gz) or click 'Load Native DBS Demo' to test end-to-end.",
     busy: false,
