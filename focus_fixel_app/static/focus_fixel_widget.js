@@ -393,6 +393,7 @@ function render({ model, el }) {
 
           <div class="fdbs-hud-stats" id="fdbs-stats">Initializing WebGL...</div>
           <div class="fdbs-tooltip" id="fdbs-tooltip"></div>
+          <div class="fdbs-tooltip" id="fdbs-contact-ctx" style="pointer-events:auto;z-index:65;min-width:250px;max-width:340px;"></div>
 
           <div class="fdbs-drawer-wrap" id="fdbs-drawer-wrap">
             <button class="fdbs-drawer-launcher" id="fdbs-drawer-launcher" title="Hover or click to open Controls">
@@ -427,31 +428,23 @@ function render({ model, el }) {
 
   const viewport = root.querySelector("#fdbs-viewport");
   const tooltip = root.querySelector("#fdbs-tooltip");
-  let tooltipHovered = false;
-  let tooltipHideTimer = null;
-  let lastHoveredContactDist = null;
-  tooltip.addEventListener("pointerenter", () => {
-    tooltipHovered = true;
-    if (tooltipHideTimer) { clearTimeout(tooltipHideTimer); tooltipHideTimer = null; }
-  });
-  tooltip.addEventListener("pointerleave", () => {
-    tooltipHovered = false;
-    tooltip.style.display = "none";
-    tooltip.style.pointerEvents = "none";
-  });
-  tooltip.addEventListener("click", (e) => {
-    const rowBtn = e.target.closest("[data-nr-idx]");
-    if (!rowBtn || !lastHoveredContactDist) return;
+  const contactCtx = root.querySelector("#fdbs-contact-ctx");
+  let activeContactCtxData = null;
+  const closeContactCtx = () => { contactCtx.style.display = "none"; activeContactCtxData = null; };
+  contactCtx.addEventListener("pointerdown", (e) => e.stopPropagation());
+  contactCtx.addEventListener("click", (e) => {
     e.stopPropagation();
+    if (e.target.closest("[data-ctx-close]")) { closeContactCtx(); return; }
+    const rowBtn = e.target.closest("[data-nr-idx]");
+    if (!rowBtn || !activeContactCtxData) return;
     const idx = parseInt(rowBtn.dataset.nrIdx, 10);
-    const nr = lastHoveredContactDist.nearRois[idx];
+    const nr = activeContactCtxData.nearRois[idx];
     if (!nr) return;
-    // Ensure the neighbor ROI mesh is visible so the 3D ruler connects visibly to its surface
     if (nr.entry) {
       visibleStructCodes.add(nr.entry.meta.code);
       nr.entry.mesh.visible = true;
     }
-    const { lead, contactId, cPos } = lastHoveredContactDist;
+    const { lead, contactId, cPos } = activeContactCtxData;
     addAnnotation({
       pos3D: cPos,
       pos3DEnd: nr.closestPt,
@@ -459,9 +452,10 @@ function render({ model, el }) {
       text: `${lead.label} ${contactId} ↔ ${nr.name} (${nr.hemi}): ${nr.distMm.toFixed(2)} mm`,
     });
     updateAnnotationsScreen();
-    tooltipHovered = false;
-    tooltip.style.display = "none";
-    tooltip.style.pointerEvents = "none";
+    closeContactCtx();
+  });
+  root.addEventListener("pointerdown", (e) => {
+    if (contactCtx.style.display === "block" && !contactCtx.contains(e.target)) closeContactCtx();
   });
 
   function findClosestNonActivatedROIs(contactPos, topK = 3) {
@@ -3442,36 +3436,29 @@ function render({ model, el }) {
       tooltip.style.top = `${e.clientY - rect.top + 12}px`;
       if (ud.kind === "contact") {
         const isAct = lead.activeContacts.includes(ud.contactId);
-        const cObj = computeLeadContacts(lead).find((cc) => cc.id === ud.contactId);
-        const cPos = cObj ? cObj.pos : [leadHits[0].point.x, leadHits[0].point.y, leadHits[0].point.z];
+        const { list: cList } = getLeadContacts(lead);
+        const cObj = cList.find((cc) => cc.id === ud.contactId);
+        const cPos = cObj ? cObj.center : [leadHits[0].point.x, leadHits[0].point.y, leadHits[0].point.z];
         const nearRois = findClosestNonActivatedROIs(cPos, 3);
-        const sameContact = lastHoveredContactDist && lastHoveredContactDist.lead === lead && lastHoveredContactDist.contactId === ud.contactId && tooltip.style.display === "block" && tooltip.style.pointerEvents === "auto";
-        lastHoveredContactDist = { lead, contactId: ud.contactId, cPos, nearRois };
-        if (tooltipHideTimer) { clearTimeout(tooltipHideTimer); tooltipHideTimer = null; }
-        tooltip.style.pointerEvents = "auto";
-        if (!sameContact) {
-          tooltip.style.left = `${Math.min(rect.width - 280, Math.max(8, e.clientX - rect.left + 8))}px`;
-          tooltip.style.top = `${Math.min(rect.height - 170, Math.max(8, e.clientY - rect.top + 8))}px`;
-        }
         const rowsHtml = nearRois.length
-          ? nearRois.map((nr, idx) => `
-              <button type="button" class="fdbs-dist-row" data-nr-idx="${idx}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;margin-top:3px;padding:3px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.45);color:inherit;cursor:pointer;font-size:11px;text-align:left;" title="Click to add 3D distance annotation on atlas">
+          ? nearRois.map((nr) => `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:2px;font-size:11px;">
                 <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
                   <span style="width:7px;height:7px;border-radius:50%;background:${nr.color};flex-shrink:0;"></span>
                   <span style="overflow:hidden;text-overflow:ellipsis;">${nr.name} (${nr.hemi})</span>
                 </span>
-                <span style="font-weight:700;color:#ffb199;white-space:nowrap;">${nr.distMm.toFixed(2)} mm <span style="opacity:0.8;font-weight:600;">+ Pin</span></span>
-              </button>`).join("")
+                <span style="font-weight:700;color:#ffb199;white-space:nowrap;">${nr.distMm.toFixed(2)} mm</span>
+              </div>`).join("")
           : `<div style="font-size:10.5px;color:#9db4d8;margin-top:2px;">No non-activated neighbor ROIs found</div>`;
         tooltip.innerHTML = `<div style="font-weight:700;color:${lead.color};">${lead.label} · ${ud.contactId}</div>
           <div style="font-size:11px;">${ud.isSegment ? "Directional Segment (120°)" : "Full Ring Contact"} · <b>${isAct ? "ACTIVE" : "Inactive"}</b></div>
-          <div style="font-size:10px;color:#9db4d8;">MNI (${cPos[0].toFixed(1)}, ${cPos[1].toFixed(1)}, ${cPos[2].toFixed(1)}) mm · Click contact to toggle</div>
+          <div style="font-size:10px;color:#9db4d8;">MNI (${cPos[0].toFixed(1)}, ${cPos[1].toFixed(1)}, ${cPos[2].toFixed(1)}) mm</div>
           <div style="margin-top:5px;padding-top:4px;border-top:1px solid rgba(148,163,184,0.28);">
             <div style="font-size:10px;font-weight:700;color:#93c5fd;text-transform:uppercase;letter-spacing:0.04em;">Closest Non-Activated Neighbor ROIs</div>
             ${rowsHtml}
-          </div>`;
+          </div>
+          <div style="font-size:10px;color:#93c5fd;margin-top:4px;">Left-click: toggle · <b>Right-click: pin distance annotation</b></div>`;
       } else {
-        tooltip.style.pointerEvents = "none";
         tooltip.innerHTML = `<div style="font-weight:700;color:${lead.color};">${lead.label}</div>
           <div style="font-size:11px;">${lead.model}</div>
           <div style="font-size:10.5px;color:#9db4d8;">${dragLeadMode ? "Drag to reposition lead" : "Click to select · Shift+Drag (or Move Lead) to reposition"}</div>`;
@@ -3480,15 +3467,6 @@ function render({ model, el }) {
     }
 
     renderer.domElement.style.cursor = "default";
-    if (tooltip.style.pointerEvents === "auto") {
-      if (!tooltipHovered && !tooltipHideTimer) {
-        tooltipHideTimer = setTimeout(() => {
-          if (!tooltipHovered) { tooltip.style.display = "none"; tooltip.style.pointerEvents = "none"; }
-          tooltipHideTimer = null;
-        }, 380);
-      }
-      return;
-    }
     const visMeshes = meshList.filter((m) => m.visible);
     const hits = raycaster.intersectObjects(visMeshes, false);
     if (hits.length > 0) {
@@ -3506,16 +3484,7 @@ function render({ model, el }) {
         <div style="font-size:11px;color:#ffb199;margin-top:3px;">Click ROI to pin annotation</div>
       `;
     } else {
-      if (tooltip.style.pointerEvents === "auto") {
-        if (!tooltipHovered && !tooltipHideTimer) {
-          tooltipHideTimer = setTimeout(() => {
-            if (!tooltipHovered) { tooltip.style.display = "none"; tooltip.style.pointerEvents = "none"; }
-            tooltipHideTimer = null;
-          }, 340);
-        }
-      } else {
-        tooltip.style.display = "none";
-      }
+      tooltip.style.display = "none";
     }
   });
 
@@ -3597,16 +3566,44 @@ function render({ model, el }) {
     }
   });
 
-  renderer.domElement.addEventListener("pointerleave", () => {
-    if (tooltip.style.pointerEvents === "auto") {
-      if (!tooltipHideTimer) {
-        tooltipHideTimer = setTimeout(() => {
-          if (!tooltipHovered) { tooltip.style.display = "none"; tooltip.style.pointerEvents = "none"; }
-          tooltipHideTimer = null;
-        }, 340);
-      }
-    } else {
+  renderer.domElement.addEventListener("pointerleave", () => { tooltip.style.display = "none"; });
+
+  // Right-click on any DBS contact -> pinned glassy menu of closest non-activated neighbor ROIs to annotate
+  renderer.domElement.addEventListener("contextmenu", (e) => {
+    const rect = updateMouse(e);
+    raycaster.setFromCamera(mouse, camera);
+    const leadHits = raycaster.intersectObjects(interactiveLeadMeshes, false);
+    if (leadHits.length > 0 && leadHits[0].object.userData.kind === "contact") {
+      e.preventDefault();
+      const ud = leadHits[0].object.userData;
+      const lead = leads[ud.leadIdx];
+      const { list: cList } = getLeadContacts(lead);
+      const cObj = cList.find((cc) => cc.id === ud.contactId);
+      const cPos = cObj ? cObj.center : [leadHits[0].point.x, leadHits[0].point.y, leadHits[0].point.z];
+      const nearRois = findClosestNonActivatedROIs(cPos, 5);
+      activeContactCtxData = { lead, contactId: ud.contactId, cPos, nearRois };
       tooltip.style.display = "none";
+      contactCtx.style.display = "block";
+      contactCtx.style.left = `${Math.min(rect.width - 300, Math.max(8, e.clientX - rect.left + 6))}px`;
+      contactCtx.style.top = `${Math.min(rect.height - 220, Math.max(8, e.clientY - rect.top + 6))}px`;
+      const rowsHtml = nearRois.length
+        ? nearRois.map((nr, idx) => `
+            <button type="button" data-nr-idx="${idx}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;margin-top:4px;padding:5px 8px;border-radius:7px;border:1px solid rgba(148,163,184,0.32);background:rgba(15,23,42,0.55);color:#f8fafc;cursor:pointer;font-size:11.5px;text-align:left;" title="Click to place 3D distance ruler annotation on atlas">
+              <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                <span style="width:8px;height:8px;border-radius:50%;background:${nr.color};flex-shrink:0;"></span>
+                <span style="overflow:hidden;text-overflow:ellipsis;">${nr.name} (${nr.hemi})</span>
+              </span>
+              <span style="font-weight:700;color:#ffb199;white-space:nowrap;">${nr.distMm.toFixed(2)} mm · + Pin</span>
+            </button>`).join("")
+        : `<div style="font-size:11px;color:#9db4d8;margin-top:4px;">No non-activated neighbor ROIs found</div>`;
+      contactCtx.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div style="font-weight:700;color:${lead.color};font-size:12.5px;">${lead.label} · ${ud.contactId}</div>
+          <button type="button" data-ctx-close="1" style="border:none;background:transparent;color:#9db4d8;cursor:pointer;font-size:14px;line-height:1;padding:0 2px;">×</button>
+        </div>
+        <div style="font-size:10.5px;color:#9db4d8;margin-top:1px;">Closest Non-Activated Neighbor ROIs — click to annotate</div>
+        <div style="margin-top:4px;">${rowsHtml}</div>
+      `;
     }
   });
 
