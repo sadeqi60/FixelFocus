@@ -3497,7 +3497,8 @@ function render({ model, el }) {
       renderSidebar();
       return;
     }
-    // Detect crisp click (not orbit drag)
+    // Left-click only (e.button === 0) for contact activation, gizmo, and ROI click
+    if (e.button !== 0) return;
     const moved = Math.hypot(e.clientX - pointerDownXY[0], e.clientY - pointerDownXY[1]);
     if (moved < 5) {
       updateMouse(e);
@@ -3573,8 +3574,10 @@ function render({ model, el }) {
     const rect = updateMouse(e);
     raycaster.setFromCamera(mouse, camera);
     const leadHits = raycaster.intersectObjects(interactiveLeadMeshes, false);
-    if (leadHits.length > 0 && leadHits[0].object.userData.kind === "contact") {
+    const rMoved = Math.hypot(e.clientX - pointerDownXY[0], e.clientY - pointerDownXY[1]);
+    if (rMoved < 6 && leadHits.length > 0 && leadHits[0].object.userData.kind === "contact") {
       e.preventDefault();
+      e.stopPropagation();
       const ud = leadHits[0].object.userData;
       const lead = leads[ud.leadIdx];
       const { list: cList } = getLeadContacts(lead);
